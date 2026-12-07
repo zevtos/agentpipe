@@ -398,8 +398,29 @@ def _handle_simple_text(node) -> List[OxmlElement]:
     return [_omml_run(text, plain=True)]
 
 
+# \quad, \;, \, … → пробелы Юникода той же ширины, как их набирает сам Word
+# (\quad = U+2003, \thicksp = U+2005, \medsp = U+205F, \thinsp = U+2009).
+# Обычный пробел Word в формуле после запятой съедает: «a,\qquad b» был «a,b».
+_MSPACE_CHARS = ((1.0, " "), (0.5, " "), (0.278, " "),
+                 (0.222, " "), (0.167, " "))
+
+
 def _handle_mspace(node) -> List[OxmlElement]:
-    return [_omml_run(" ", plain=True)]
+    width = node.get("width", "")
+    if width.startswith("negative"):
+        return []
+    try:
+        em = float(width[:-2]) if width.endswith("em") else None
+    except ValueError:
+        em = None
+    if em is None:
+        return [_omml_run(" ", plain=True)]
+    text = ""
+    for size, ch in _MSPACE_CHARS:
+        while em >= size - 0.01:
+            text += ch
+            em -= size
+    return [_omml_run(text, plain=True)] if text else []
 
 
 def _handle_mfrac(node) -> List[OxmlElement]:

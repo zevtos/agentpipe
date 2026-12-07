@@ -27,6 +27,8 @@ import zipfile
 from typography import SHORT_WORDS
 
 WORD_JOINER = "⁠"
+_MATH_SPACES = str.maketrans({" ": "  ", " ": " ", " ": " ", " ": " ",
+                              " ": " ", " ": " "})
 
 _HYPH_URL = ("https://raw.githubusercontent.com/LibreOffice/dictionaries/"
              "12e591abdbc5565e5018ed9b8fbe6d635ade87d7/ru_RU/hyph_ru_RU.dic")
@@ -172,6 +174,10 @@ def _prepare_for_libreoffice(docx: Path, tmp: Path) -> Path:
                 # дефис между WORD JOINER не переносится так же.
                 xml = re.sub(r"<w:noBreakHyphen\s*/>",
                              f"<w:t>{WORD_JOINER}-{WORD_JOINER}</w:t>", xml)
+                # Пробелы \quad, \, и «\ » в формулах (U+2003, U+2009, NBSP…)
+                # LibreOffice в формуле не рисует, обычный пробел рисует.
+                xml = re.sub(r"(<m:t(?: [^>]*)?>)([^<]*)(</m:t>)",
+                             lambda m: m[1] + m[2].translate(_MATH_SPACES) + m[3], xml)
                 data = xml.encode("utf-8")
             zout.writestr(item, data)
     return out
