@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
 from core_api import ActionableImportError
+from ._layout import number_width_em, split_lines
 from ._omml import latex_to_omath
 
 
@@ -45,18 +47,28 @@ class _MathAPI:
         )
 
         # Центр-таб по середине печатной области, правый таб — по правому краю.
-        # Layout: TAB(center)<formula>TAB(right)(N)
+        # Layout: TAB(center)<строка 1>BR TAB(center)<строка 2>…PTAB(right)(N)
         pf = p.paragraph_format
         pf.tab_stops.add_tab_stop(Cm(printable_cm / 2), WD_TAB_ALIGNMENT.CENTER)
         pf.tab_stops.add_tab_stop(Cm(printable_cm), WD_TAB_ALIGNMENT.RIGHT)
 
-        # Tab → центр
-        r_tab1 = OxmlElement("w:r")
-        r_tab1.append(OxmlElement("w:tab"))
-        p._p.append(r_tab1)
-
-        # Сама формула
-        p._p.append(omath)
+        # Длинная формула переносится по ГОСТ здесь же: Word перенёс бы её
+        # как текст, а номер ушёл бы на центральную табуляцию новой строки.
+        number = f"({n})"
+        em_cm = core.body_size.pt / 28.3465
+        limit_em = printable_cm / em_cm - 2 * (number_width_em(number) + 1.0)
+        lines = split_lines(omath, limit_em)
+        for i, line in enumerate(lines):
+            if i:
+                r_br = OxmlElement("w:r")
+                r_br.append(OxmlElement("w:br"))
+                p._p.append(r_br)
+            r_tab = OxmlElement("w:r")
+            r_tab.append(OxmlElement("w:tab"))
+            p._p.append(r_tab)
+            p._p.append(line)
+        if len(lines) > 1:
+            pf.keep_together = True
 
         # ГОСТ: если за формулой идёт расшифровка «где …», формула
         # заканчивается запятой (запятая вплотную к формуле, перед номером).
@@ -64,11 +76,17 @@ class _MathAPI:
             comma_run = p.add_run(",")
             core.set_run_font(comma_run)
 
-        # Tab → правый край → "(N)"
+        # Номер — к правому полю позиционной табуляцией: она в Word всегда
+        # уводит «(N)» к правому краю, даже если формула всё-таки перенеслась.
+        # LibreOffice читает её как обычную табуляцию на правый таб-стоп.
         num_run = p.add_run()
-        num_run._element.append(OxmlElement("w:tab"))
+        ptab = OxmlElement("w:ptab")
+        ptab.set(qn("w:relativeTo"), "margin")
+        ptab.set(qn("w:alignment"), "right")
+        ptab.set(qn("w:leader"), "none")
+        num_run._element.append(ptab)
         num_t = OxmlElement("w:t")
-        num_t.text = f"({n})"
+        num_t.text = number
         num_run._element.append(num_t)
         core.set_run_font(num_run)
 
