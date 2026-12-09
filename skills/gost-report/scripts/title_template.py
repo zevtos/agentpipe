@@ -95,6 +95,8 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
     """Титул из блоков профиля (см. модульный docstring)."""
     defaults = dict(getattr(report.profile, "title_block_defaults", {}) or {})
     bottom: List[str] = []
+    bottom_tpl: List[str] = []
+    tag = getattr(report, "_title_tag", None)
     for i, raw in enumerate(blocks):
         block = {**defaults, **raw}
         _check_block(block, i)
@@ -103,9 +105,12 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
         if block.get("unless") and any(_value(report, f) for f in _as_list(block["unless"])):
             continue
         keep_empty = bool(block.get("keep_empty"))
+        templates: List[str] = []
         if "runs" in block:
             runs = [(fill(report, str(r.get("text", ""))), r) for r in block["runs"]]
             lines: List[Any] = [runs] if any(t for t, _ in runs) or keep_empty else []
+            if lines:
+                templates.append("".join(str(r.get("text", "")) for r in block["runs"]))
         else:
             src = block.get("lines")
             if src is None:
@@ -115,8 +120,12 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
                 out = fill(report, str(line))
                 if out.strip() or keep_empty or not str(line).strip():
                     lines.append(out)
+                    templates.append(str(line))
         if block.get("anchor") == "bottom":
-            bottom.extend(x for x in lines if isinstance(x, str))
+            for x, t in zip(lines, templates):
+                if isinstance(x, str):
+                    bottom.append(x)
+                    bottom_tpl.append(t)
             continue
         if not lines:
             continue
@@ -132,6 +141,8 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
                 space_after=(report.space(block.get("space_after")) or Pt(0))
                 if k == len(lines) - 1 else Pt(0),
             )
+            if tag is not None and k < len(templates):
+                tag(p, templates[k], bool(block.get("caps")))
             parts = line if isinstance(line, list) else [(line, {})]
             for text, fmt in parts:
                 if block.get("caps") or fmt.get("caps"):
@@ -146,7 +157,10 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
         for _ in range(int(block.get("blank_after", 0))):
             _blank(report, spacing)
     if bottom:
-        report.add_bottom_block(bottom)
+        table = report.add_bottom_block(bottom)
+        if tag is not None and table is not None:
+            for row, t in zip(table.rows, bottom_tpl):
+                tag(row.cells[0].paragraphs[0], t)
 
 
 def _blank(report, spacing) -> None:
@@ -185,6 +199,9 @@ def _replace_fields_in_paragraph(report, p_el) -> None:
     full = "".join(t.text or "" for t in nodes)
     if "{" not in full:
         return
+    tag = getattr(report, "_title_tag", None)
+    if tag is not None and _FIELD_RE.search(full):
+        tag(p_el, full)
     owner: List[int] = []
     for idx, t in enumerate(nodes):
         owner.extend([idx] * len(t.text or ""))
