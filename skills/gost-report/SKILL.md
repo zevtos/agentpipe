@@ -226,7 +226,7 @@ r.export_pdf()   # работа.pdf рядом с .docx, дефекты вёрс
 
 | Method | What it does |
 |---|---|
-| `r.toc()` | Поле Word TOC + флаг `updateFields=true` в settings.xml. Word/Pages при первом открытии файла спросит «Update fields?» — нажми «Yes», и оглавление с нумерацией обновится автоматически. |
+| `r.toc()` | Поле Word TOC + флаг `updateFields=true` в settings.xml. Word на ПК при первом открытии файла спросит «Update fields?» — нажми «Yes», и оглавление с нумерацией обновится автоматически. Телефон, Pages, LibreOffice поля не обновляют: для них стиль с `[toc] prefill = true` — оглавление готовым текстом, номера страниц из вёрстки LibreOffice. |
 | `r.h1(text)`, `r.h2(text)`, `r.h3(text)` | Заголовки. h1 авто-капс и с новой страницы (профиль). `numbered=False` — без автономера (`heading_numbering`), `toc=False` — вне оглавления (реферат). |
 | `r.text(text, bold=False, italic=False, markup=None, lead=None, indent=True, align=None, keep_with_next=False)` | Абзац основного текста (justify, отступ из профиля). `lead="Тема."` — жирное начало абзаца; `markup=True` — `**жирный**`/`*курсив*` внутри; `keep_with_next=True` — строка-заголовок не остаётся последней на странице, уходит со следующим блоком (таблицей). |
 | `r.task(text)` | Жирный «Задание N. ...». |

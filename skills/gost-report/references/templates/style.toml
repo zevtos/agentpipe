@@ -72,6 +72,7 @@ extends = "gost"                 # gost | itmo | mbi | имя другого с�
 # layout = "paragraph"           # hanging | paragraph
 # bullet = "–"
 # numbered = "%1)"
+# indent_cm = 0.635              # hanging: номер на 0,635 см от поля, текст на 1,27 (как в Word)
 
 [formula]
 # space_pt = 12
@@ -85,6 +86,9 @@ extends = "gost"                 # gost | itmo | mbi | имя другого с�
 
 [appendix]
 # font_size = 12
+
+[toc]
+# prefill = true                 # оглавление готовым текстом, номера страниц — вёрсткой LibreOffice
 
 # Титул по форме вуза — блоками (см. references/profiles.md, «Титульный лист»)
 # или готовым бланком: [title] docx = "titul.docx"

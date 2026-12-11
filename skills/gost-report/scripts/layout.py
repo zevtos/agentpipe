@@ -7,6 +7,11 @@
   страницу (ГОСТ 7.32 п. 6.6.5, положение МБИ п. 10.10.3);
 * число страниц в строке объёма реферата.
 
+Третье — номера страниц готового оглавления (toc_prefill): в результат поля
+TOC пишутся строки заголовков, а номер каждой берётся с той же вёрстки
+(невидимая метка в начале заголовка). Проход повторяется, пока номера не
+перестанут меняться: номер шире на цифру может перенести строку оглавления.
+
 r.save() собирает .docx, конвертирует копию в PDF тем же LibreOffice, что и
 r.export_pdf(), и смотрит, на какой странице оказалась каждая строка таблиц
 с continuation (в строки на время прохода ставятся невидимые метки). Таблица
@@ -17,7 +22,7 @@ r.export_pdf(), и смотрит, на какой странице оказал
 
 Без LibreOffice или poppler (pdftotext) проход пропускается с предупреждением:
 шапка таблицы всё равно повторяется (tblHeader), поле NUMPAGES Word обновит
-при открытии.
+при открытии, оглавление остаётся строками без номеров.
 """
 from __future__ import annotations
 
@@ -37,6 +42,8 @@ from docx.shared import Cm, Pt
 MAX_PASSES = 12
 _MARK = "QZT{t}R{r}QZ"
 _MARK_RE = re.compile(r"QZT(\d+)R(\d+)QZ")
+_HEAD_MARK = "QZH{i}QZ"
+_HEAD_RE = re.compile(r"QZH(\d+)QZ")
 
 
 def _warn(message: str) -> None:
@@ -63,7 +70,8 @@ def _pdf_pages_text(docx: Path, tmp: Path) -> Optional[List[str]]:
     return pages
 
 
-def run_layout_pass(report, target: Path, *, pages: bool, required: bool) -> None:
+def run_layout_pass(report, target: Path, *, pages: bool, required: bool,
+                    toc: bool = False) -> None:
     try:
         import pdf_export
         pdf_export._find_soffice()
@@ -75,17 +83,66 @@ def run_layout_pass(report, target: Path, *, pages: bool, required: bool) -> Non
             what.append("«Продолжение таблицы N» не расставлено (шапка повторяется)")
         if pages:
             what.append("число страниц в строке объёма обновит Word при открытии")
+        if toc:
+            what.append("оглавление без номеров страниц (Word обновит поле при открытии)")
         _warn(f"LibreOffice не найден: {'; '.join(what)}.")
         return
     with tempfile.TemporaryDirectory(prefix="gost-layout-") as tmp_name:
         tmp = Path(tmp_name)
         if report._continuation:
             _continuations(report, target, tmp)
+        text = _toc_pages(report, target, tmp) if toc else None
         if pages:
-            text = _pdf_pages_text(target, tmp)
+            if text is None:
+                text = _pdf_pages_text(target, tmp)
             if text is not None:
                 report.set_page_count(len(text))
                 report._write(target)
+
+
+def _toc_pages(report, target: Path, tmp: Path) -> Optional[List[str]]:
+    """Номера страниц заголовков для готового оглавления. Метка ставится
+    первым run заголовка (как метки строк таблиц: белая, 1 пт), номер —
+    страница PDF, где она оказалась (нумерация сквозная, титул — страница 1).
+    Возвращает текст страниц последней вёрстки — им же считается объём."""
+    heads = report._toc_heads
+    numbers: Optional[List[Optional[int]]] = None
+    pages: Optional[List[str]] = None
+    for attempt in range(MAX_PASSES):
+        marks = []
+        for i, p in enumerate(heads):
+            run = _marker_run(_HEAD_MARK.format(i=i))
+            first = p.find(qn("w:r"))
+            if first is not None:
+                first.addprevious(run)
+            else:
+                p.append(run)
+            marks.append((p, run))
+        probe = tmp / f"toc-{attempt}.docx"
+        report._write(probe)
+        for p, run in marks:
+            p.remove(run)
+        pages = _pdf_pages_text(probe, tmp)
+        if pages is None:
+            return None
+        where: Dict[int, int] = {}
+        for page_no, page in enumerate(pages, 1):
+            for m in _HEAD_RE.finditer(page):
+                where.setdefault(int(m.group(1)), page_no)
+        found = [where.get(i) for i in range(len(heads))]
+        if found == numbers:
+            break
+        numbers = found
+        report._fill_toc(numbers)
+    else:
+        _warn(f"номера страниц оглавления не сошлись за {MAX_PASSES} проходов; "
+              "проверь оглавление вручную.")
+    missing = [i for i, n in enumerate(numbers or []) if n is None]
+    if missing:
+        _warn(f"строк оглавления без номера страницы: {len(missing)} "
+              "(заголовок не нашёлся в вёрстке).")
+    report._write(target)
+    return pages
 
 
 def _first_paragraph(tr):
