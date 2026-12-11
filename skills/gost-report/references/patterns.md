@@ -58,7 +58,7 @@ r.bib.references()                     # источники в порядке п
 r.appendix("Форма отчёта", "обязательное")
 ```
 
-Длинный текст удобнее держать в Markdown: `r.include("vkr.md")` (SKILL.md, «Текст работы в Markdown»), источники — `r.bib.load("sources.toml")`.
+Длинный текст удобнее держать в Markdown: `r.include("vkr.md")` (`references/modules-and-markdown.md`, «Текст работы в Markdown»), источники — `r.bib.load("sources.toml")`.
 
 ## Курсовая работа / курсовой проект
 

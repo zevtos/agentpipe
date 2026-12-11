@@ -2,7 +2,7 @@
 
 Gated pipeline orchestration for Claude Code, Codex CLI, and Antigravity: specialist agents, slash commands, and skills.
 9 agents, 17 commands, 3 skills (`gost-report`, `doc2kb`, `ultrasearch`), 19 research docs. Multi-target installer:
-default puts everything in `~/.claude/`; `--target antigravity` puts skills in `~/.gemini/config/skills/` and hooks in `~/.gemini/config/hooks.json`; `--target codex` puts skills in `~/.codex/skills/`
+default puts everything in `~/.claude/`; `--target antigravity` translates and installs agents into `~/.gemini/config/agents/`, commands as `/<name>` skills (renaming `plan` → `arch-plan`) and domain skills into `~/.gemini/config/skills/`, baseline rules into `~/.gemini/config/rules/agentpipe-baseline.md`, and hooks into `~/.gemini/config/hooks.json`; `--target codex` puts skills in `~/.codex/skills/`
 and skips agents/commands.
 The only build step is packaging skills into release zips — no runtime, no tests, no dependencies.
 
@@ -10,7 +10,7 @@ The only build step is packaging skills into release zips — no runtime, no tes
 
 ```
 bash install.sh                       # install for Claude Code (default)
-bash install.sh --target antigravity  # install for Antigravity (skills + hooks + launchers)
+bash install.sh --target antigravity  # install for Antigravity (agents + commands + skills + rules + hooks + launchers)
 bash install.sh --target codex        # install for Codex CLI (skills only)
 bash install.sh --dry                 # preview what would change (works with --target too)
 bash install.sh --diff                # show repo vs installed differences
@@ -18,7 +18,7 @@ bash install.sh --pull                # copy installed back to repo
 bash install.sh --update              # git pull --ff-only, then install (alias of update.sh)
 bash install.sh --uninstall           # remove installed files (target-scoped)
 bash update.sh                        # canonical update entry point (forwards to install.sh --update)
-bash install.sh --no-claude-md        # skip baseline CLAUDE.md (default: install-if-missing)
+bash install.sh --no-claude-md        # skip baseline rules (CLAUDE.md / rules/agentpipe-baseline.md; default: install-if-missing)
 bash install.sh --skills-only         # update only skills/*, skip agents/commands/hooks (works with --target)
 bash install.sh --with-sound-hooks    # opt-in: Stop sound hook only (one beep per turn)
 bash install.sh --with-notification-sound  # opt-in: Claude Notification sound hook only
@@ -28,8 +28,8 @@ bash install.sh --model-profile opus  # all agents on opus (default: mixed; pers
 bash scripts/build-skills.sh          # package every skills/<name>/ into dist/<name>.zip
 bash scripts/eval.sh --list           # list local agent eval scenarios (no claude calls)
 bash scripts/eval.sh <agent>          # run agent prompt-quality eval (uses claude -p, ~2 msgs/scenario)
-python3 scripts/validate-skills.py    # enforce 1024-byte limit on every skills/*/SKILL.md description
-python3 scripts/validate-repo.py      # check docs-vs-disk count drift + agent/command/skill frontmatter
+python3 scripts/validate-skills.py    # enforce Codex 1024-byte description cap & Antigravity SKILL.md size limits
+python3 scripts/validate-repo.py      # check docs-vs-disk count drift + agent/command/skill frontmatter + installer parity
 git config core.hooksPath scripts/git-hooks  # one-time per clone: enable repo pre-commit hooks
 ```
 
@@ -39,19 +39,20 @@ git config core.hooksPath scripts/git-hooks  # one-time per clone: enable repo p
 agents/*.md             Agent definitions — YAML frontmatter + system prompt
 commands/*.md           Slash commands — YAML frontmatter + orchestration pipeline
 skills/<name>/SKILL.md  Skills — folder with SKILL.md plus optional scripts/, references/
-research/*.md           Reference docs, numbered 01-18. Not auto-imported by agents.
+research/*.md           Reference docs, numbered 01-19. Not auto-imported by agents.
 docs/                   User-facing documentation (commands.md, agents.md, installation.md, eval.md)
+scripts/antigravity-translate.py  Copy-time translator for --target antigravity (agents, commands as skills, baseline rule)
 scripts/build-skills.*  Package skills/* into dist/*.zip for releases
-scripts/validate-skills.py  Enforces the 1024-byte cap on skills/*/SKILL.md descriptions (Codex limit)
-scripts/validate-repo.py    Checks docs-vs-disk count drift + agent/command/skill frontmatter + installer flag parity
+scripts/validate-skills.py  Enforces Codex 1024-byte description cap and Antigravity SKILL.md size caps (46 KiB hard / 24 KB body warn)
+scripts/validate-repo.py    Checks docs-vs-disk count drift + agent/command/skill frontmatter + installer/update.ps1 parity
 scripts/git-hooks/      Repo-local hooks (pre-commit runs validate-skills.py + validate-repo.py). Enable with `git config core.hooksPath scripts/git-hooks`
 scripts/eval.sh         Local prompt-quality eval runner (claude -p, no API key, no CI)
 tests/<agent>/<scenario>/  Agent eval scenarios (input.md + rubric.md). Empty by default.
-.github/workflows/      ci.yml: validator-only (skills + repo consistency + install.sh syntax) on push/PR. release.yml: on tag push, builds skill zips and attaches to GH release
+.github/workflows/      ci.yml: validator-only (skills + repo consistency + install.sh/update.sh syntax) on push/PR. release.yml: on tag push, builds skill zips and attaches to GH release
 install.sh              Bash installer (macOS, Linux, WSL, Git Bash)
 install.ps1             PowerShell installer (Windows)
 update.sh / update.ps1  Thin wrappers — forward to install with --update
-scripts/CLAUDE.md.example  Neutral baseline CLAUDE.md (install-if-missing to ~/.claude/)
+scripts/CLAUDE.md.example  Neutral baseline rules (install-if-missing to ~/.claude/CLAUDE.md or ~/.gemini/config/rules/agentpipe-baseline.md)
 scripts/agentpipe.env.example  Curated reference for shell env vars (NOT auto-installed)
 VERSION                 Semver string, read by installers and release workflow
 CHANGELOG.md            Keep a Changelog format
@@ -120,7 +121,7 @@ Body structure of `SKILL.md`:
 
 Skills are installed as folders to `~/.claude/skills/<name>/` and discovered by Claude through their description. Don't add new top-level frontmatter fields — Claude Code ignores them silently.
 
-**Description size limit:** the YAML `description:` field must be ≤ **1024 UTF-8 bytes** (not characters — cyrillic and em-dashes are multi-byte). Codex CLI silently skips skills that exceed this at load time. `scripts/validate-skills.py` enforces it; the `pre-commit` hook in `scripts/git-hooks/` blocks commits that break the rule. Push long workflow text into the body, not the description.
+**Description & SKILL.md size limits:** the YAML `description:` field must be ≤ **1024 UTF-8 bytes** (not characters — cyrillic and em-dashes are multi-byte; Codex CLI silently skips skills that exceed this). For Antigravity compatibility, keep the entire `SKILL.md` strictly ≤ **46,080 UTF-8 bytes / 800 lines** (hard ceiling) and keep the Markdown body after frontmatter ≤ **24,000 UTF-8 bytes** (preloaded ceiling; move long reference tables and examples into `references/*.md`). `scripts/validate-skills.py` enforces these limits; the `pre-commit` hook in `scripts/git-hooks/` blocks commits that break hard caps.
 
 ## Conventions
 
@@ -128,7 +129,7 @@ Skills are installed as folders to `~/.claude/skills/<name>/` and discovered by 
 - Branch strategy for this repo: main only. (Commands like /sprint auto-detect the repository's default branch.)
 - Agents and commands are .md files. Skills are folders with SKILL.md plus optional scripts/references. No code generation, no templates.
 - Installer must stay POSIX-safe: `set -euo pipefail`, no bashisms beyond what install.sh already uses.
-- Installer must keep both `install.sh` and `install.ps1` in sync: same flags, same `--target` set, same skip-rules per target. When adding a new target, update the `case "$TARGET"` block in install.sh AND the `switch ($Target)` in install.ps1, plus the `[ValidateSet(...)]` attribute and the README target table.
+- Installer must keep `install.sh`, `install.ps1`, and `update.ps1` in sync: same flags, same `--target` set, same skip-rules per target. When adding a new target, update the `case "$TARGET"` block in `install.sh`, the `switch ($Target)` and `[ValidateSet(...)]` in `install.ps1`, the `[ValidateSet(...)]` in `update.ps1` (enforced by `validate-repo.py` Check G), and the README target table.
 - Arithmetic: use `$((count + 1))` not `((count++))`. The latter exits non-zero on zero under set -e.
 - VERSION file: single line, semver, no v prefix. Installers and the release workflow read it at runtime. Every `skills/<name>/VERSION` is a copy of it — after a bump run `for d in skills/*/; do cp VERSION "$d"; done` (the pre-commit hook and CI block a mismatch).
 - CHANGELOG.md: Keep a Changelog format. Update on every release.

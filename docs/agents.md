@@ -8,6 +8,8 @@ Agents are specialist personas with bounded tool access. They are invoked by com
 
 The Model column reflects the default `mixed` profile (opus for `architect`+`security`, sonnet for the rest). Override at install with `--model-profile opus` (all agents on opus) or `--model-profile sonnet` (all on sonnet) — see [installation.md](installation.md#per-agent-model-profile---model-profile). Source files in `agents/` are never modified; rewriting happens at copy time.
 
+On `--target antigravity`, the installer translates each agent at copy time into `~/.gemini/config/agents/<name>.md`: Claude tool names map to Antigravity's verified native tools (`read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `search_web`, `send_message`), `model:` maps to Antigravity tiers (`mixed`: `pro` for `architect`/`security`, `inherit` for others; `--model-profile opus` → `pro`, `sonnet` → `flash`), and `commandExecutionPolicy` is set to `sandbox` for shell-capable agents or `off` for read-only ones.
+
 | Agent | Domain | Model | Tools |
 |-------|--------|-------|-------|
 | **architect** | System design, API contracts, ADRs | opus | Read, Grep, Glob, WebFetch, WebSearch |

@@ -56,6 +56,8 @@ if [[ -z "$SKILL" ]]; then
   for d in \
     "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/doc2kb" \
     "${GEMINI_CONFIG_DIR:-$HOME/.gemini/config}/skills/doc2kb" \
+    "$HOME/.gemini/antigravity-cli/skills/doc2kb" \
+    "$HOME/.gemini/skills/doc2kb" \
     "${CODEX_HOME:-$HOME/.codex}/skills/doc2kb" \
     "$HOME/.agents/skills/doc2kb"; do
     if [[ -f "$d/scripts/ensure_env.py" ]]; then

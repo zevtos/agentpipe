@@ -2,8 +2,9 @@
 
 ## Prerequisites
 
-- [Claude Code](https://claude.ai/code) installed and configured
+- [Claude Code](https://claude.ai/code), [Google Antigravity](https://antigravity.google), or [Codex CLI](https://github.com/openai/codex) installed and configured
 - Git (for cloning the repository)
+- Python 3 (used for JSON hook/settings merges and Antigravity copy-time translation)
 
 ## Quick Install
 
@@ -12,7 +13,9 @@
 ```bash
 git clone https://github.com/zevtos/agentpipe.git
 cd agentpipe
-bash install.sh
+bash install.sh                       # Claude Code (default)
+bash install.sh --target antigravity  # Google Antigravity
+bash install.sh --target codex        # Codex CLI
 ```
 
 ### Windows (PowerShell)
@@ -20,7 +23,9 @@ bash install.sh
 ```powershell
 git clone https://github.com/zevtos/agentpipe.git
 cd agentpipe
-.\install.ps1
+.\install.ps1                         # Claude Code (default)
+.\install.ps1 -Target antigravity     # Google Antigravity
+.\install.ps1 -Target codex           # Codex CLI
 ```
 
 ### What Gets Installed
@@ -35,20 +40,26 @@ The installer supports three targets via `--target`:
   commands/               <- 17 orchestration commands (.md files)
   skills/                 <- skill folders (each contains SKILL.md + optional scripts/references)
     gost-report/
+    doc2kb/
+    ultrasearch/
 ```
 
-**`--target antigravity`** — copies skills to Antigravity's global config directory (`~/.gemini/config/`, overridable via `GEMINI_CONFIG_DIR`) and registers the `gost-report` Stop validation hook in `~/.gemini/config/hooks.json`:
+**`--target antigravity`** — translates and installs the full agentpipe workflow into Antigravity's global config directory (`~/.gemini/config/`, overridable via `GEMINI_CONFIG_DIR`):
 
 ```
 ~/.gemini/config/
-  skills/                 <- skill folders (same format as Claude/Codex)
+  agents/                 <- 9 specialist agents (translated to native Antigravity tools/models)
+  skills/                 <- domain skills + 17 commands as /<name> skills (disable-model-invocation: true)
     gost-report/
     doc2kb/
     ultrasearch/
+    feature/SKILL.md      <- (and the other commands; plan -> arch-plan to avoid shadowing built-in /plan)
+  rules/
+    agentpipe-baseline.md <- neutral always-on baseline rule (install-if-missing; skipped if AGENTS.md/GEMINI.md exists)
   hooks.json              <- agentpipe-gost-validation (+ optional agentpipe-stop-sound)
 ```
 
-Agents and commands are skipped for Antigravity. To expose `doc2kb` search as an MCP tool in Antigravity, run `dkb mcp install --client antigravity` (or `dkb mcp install`, which auto-detects installed clients).
+Repo sources in `agents/*.md` and `commands/*.md` are never mutated — `scripts/antigravity-translate.py` performs the translation at copy time. `--diff` and `--dry` compare against the translated output, and `--pull` syncs domain skills while skipping translated agents/commands. To expose `doc2kb` search as an MCP tool in Antigravity, run `dkb mcp install --client antigravity` (or `dkb mcp install`, which auto-detects installed clients).
 
 **`--target codex`** — copies skills to Codex's native skills directory:
 
@@ -56,27 +67,27 @@ Agents and commands are skipped for Antigravity. To expose `doc2kb` search as an
 ~/.codex/
   skills/                 <- skill folders (same format as Claude)
     gost-report/
+    doc2kb/
+    ultrasearch/
 ```
 
 For Codex, agents and commands are intentionally skipped: Codex agents use a different TOML format (live in `~/.codex/agents/`), and Codex CLI has no custom slash commands. Both will be revisited in future releases.
 
 If an older agentpipe install left repo-owned skills under `~/.agents/skills/`, the Codex target removes only those legacy copies and leaves unrelated user content alone.
 
-If you use both clients, run the installer twice — once per target. The install paths don't conflict.
+If you use multiple clients, run the installer once per target. The install paths don't conflict, and skills share their global venv/corpus state under `${XDG_DATA_HOME:-~/.local/share}/agentpipe/`.
 
-On WSL, the Claude target still prefers an existing Windows-side `~/.claude` directory. The Codex target uses the current shell's `$HOME` for `~/.codex`; run `install.ps1` from Windows if you want a Windows-side Codex install.
+On WSL, the Claude target still prefers an existing Windows-side `~/.claude` directory. The Antigravity and Codex targets use the current shell's `$HOME` (`~/.gemini/config` / `~/.codex`); run `install.ps1` from Windows if you want a Windows-side install.
 
 ### Installing a Skill from a Release Zip
 
-Every release attaches each skill as `<skill>.zip` to the GitHub release page. There are two install paths depending on where you use Claude:
+Every release attaches each skill as `<skill>.zip` to the GitHub release page. Extract into your client's global skills directory:
 
-**Claude Code (CLI)** — extract into your skills directory:
+- **Claude Code (CLI):** `unzip ~/Downloads/gost-report.zip -d ~/.claude/skills/`
+- **Antigravity:** `unzip ~/Downloads/gost-report.zip -d ~/.gemini/config/skills/`
+- **Codex CLI:** `unzip ~/Downloads/gost-report.zip -d ~/.codex/skills/`
 
-```bash
-unzip ~/Downloads/gost-report.zip -d ~/.claude/skills/
-```
-
-The zip already contains the `<skill>/` folder at the top level, so it lands at `~/.claude/skills/<skill>/`. The full installer (`bash install.sh`) does the same thing for every skill in this repo.
+The zip already contains the `<skill>/` folder at the top level, so it lands at `<skills_dir>/<skill>/`. The full installer (`bash install.sh`) does the same thing for every skill in this repo.
 
 **Claude Chat (claude.ai)** — the CLI path doesn't apply; skills must be uploaded through the web UI:
 
@@ -99,11 +110,11 @@ The skill becomes globally available across all your conversations on that accou
 | Uninstall | `--uninstall` | `-Uninstall` | Remove installed files (respects `--target`) |
 | No attribution-fix | `--no-attribution-fix` | `-NoAttributionFix` | Skip Co-Authored-By suppression layer (see below) |
 | No config-defaults | `--no-config-defaults` | `-NoConfigDefaults` | Skip $schema + autoUpdatesChannel + cleanupPeriodDays + spinnerTipsEnabled + permissions.deny |
-| No CLAUDE.md | `--no-claude-md` | `-NoClaudeMd` | Skip neutral CLAUDE.md baseline (default: install-if-missing) |
+| No CLAUDE.md | `--no-claude-md` | `-NoClaudeMd` | Skip neutral baseline rules (`~/.claude/CLAUDE.md` or `~/.gemini/config/rules/agentpipe-baseline.md`; default: install-if-missing) |
 | No gost-validation | `--no-gost-validation` | `-NoGostValidation` | Skip gost-report Stop-hook validator (default-on for claude and antigravity targets) |
-| Skills only | `--skills-only` | `-SkillsOnly` | Copy only `skills/*` — skip agents, commands, and every `settings.json`/hook layer. Composes with all targets and with `--dry`/`--diff`/`--pull`/`--uninstall` |
+| Skills only | `--skills-only` | `-SkillsOnly` | Copy only `skills/*` — skip agents, commands, baseline rules, and every `settings.json`/hook layer. Composes with all targets and with `--dry`/`--diff`/`--pull`/`--uninstall` |
 | No launchers | `--no-launchers` | `-NoLaunchers` | Skip the `gr`/`us`/`dkb` CLI launchers (installed with the skills onto `~/.local/bin`, `$AGENTPIPE_BIN_DIR` to override; skipped, never clobbered, if a same-named command already exists on PATH) |
-| With sound hooks | `--with-sound-hooks` | `-WithSoundHooks` | Opt-in: Stop sound hook only (one beep when Claude or Codex finishes) |
+| With sound hooks | `--with-sound-hooks` | `-WithSoundHooks` | Opt-in: Stop sound hook only (one beep when Claude, Antigravity, or Codex finishes) |
 | With notification sound | `--with-notification-sound` | `-WithNotificationSound` | Opt-in: Claude-only Notification sound hook (permission/wait-for-input) |
 | Clean sound hooks | `--clean-sound-hooks` | `-CleanSoundHooks` | Strip every sound hook (Stop+Notification) from the target hook config |
 | With thinking summaries | `--with-thinking-summaries` | `-WithThinkingSummaries` | Opt-in: `showThinkingSummaries=true` |
@@ -120,16 +131,19 @@ The skill becomes globally available across all your conversations on that accou
 All actions respect `--target`. Examples:
 
 ```bash
-bash install.sh --target codex --dry        # preview Codex install
-bash install.sh --target codex --uninstall  # remove only Codex skills
-bash install.sh --diff                      # diff Claude install (default target)
-bash install.sh --skills-only                # update only skills/* under ~/.claude/
-bash install.sh --target codex --skills-only # update only skills/* under ~/.codex/
+bash install.sh --preset antigravity-full --dry  # preview full Antigravity install
+bash install.sh --target antigravity --uninstall # remove only Antigravity files & hooks
+bash install.sh --target codex --dry             # preview Codex install
+bash install.sh --target codex --uninstall       # remove only Codex skills
+bash install.sh --diff                           # diff Claude install (default target)
+bash install.sh --skills-only                    # update only skills/* under ~/.claude/
+bash install.sh --target antigravity --skills-only  # update only skills/* under ~/.gemini/config/
+bash install.sh --target codex --skills-only     # update only skills/* under ~/.codex/
 ```
 
 ## Install Presets
 
-A preset is a named bundle of layers, so you pick one name instead of stacking a dozen flags. It's an escalating ladder — `minimum < default < senior < god` — plus a `codex-full` combo for the Codex target.
+A preset is a named bundle of layers, so you pick one name instead of stacking a dozen flags. It's an escalating ladder — `minimum < default < senior < god` — plus `antigravity-full` and `codex-full` combos for the Antigravity and Codex targets.
 
 A preset sets per-layer **defaults**. Any explicit flag overrides the preset for that one layer, and `--skills-only` still wins over everything. Precedence, low to high:
 
@@ -139,22 +153,24 @@ target rules  <  preset  <  explicit flags  <  --skills-only
 
 So `--preset god --no-caveman --no-mineru` gives you the full god bundle minus the two gated external installs, and `--preset minimum --with-sound-hooks` is minimum plus a Stop beep. Pass `--preset <name> --dry` to print the exact resolved manifest (every layer on/off, the model profile, the sound choice, MinerU/caveman) before anything is written — this is also the quickest way to remember what the no-flag `default` actually does.
 
-| Layer | minimum | default | senior | god | codex-full |
-|---|:-:|:-:|:-:|:-:|:-:|
-| agents · commands · skills · launchers | ✅ | ✅ | ✅ | ✅ | skills + launchers |
-| config-defaults (security deny-list) | ✅ | ✅ | ✅ | ✅ | — |
-| gost-report persona config | ✅ | ✅ | ✅ | ✅ | ✅ |
-| attribution-fix · CLAUDE.md baseline · gost-validation hook | — | ✅ | ✅ | ✅ | — |
-| Stop sound hook | — | — | ✅ | ✅ | ✅ |
-| thinking summaries | — | — | ✅ | ✅ | — |
-| settings defaults (`effortLevel=xhigh` + disable non-essential traffic env) | — | — | ✅ | ✅ | — |
-| ccstatusline (`statusLine`, install-if-missing) | — | — | — | ✅ | — |
-| caveman (third-party `curl\|bash`, gated) | — | — | — | ✅ | — |
-| MinerU pre-warm (~3 GB, gated) | — | — | — | ✅ | — |
-| GitHub CLI `gh` (install if missing, gated) | — | — | — | ✅ | — |
-| `claude-skip` shell alias (dangerous, gated) | — | — | — | ✅ | — |
-| `@playwright/cli` + its skill (if missing, gated) | — | — | — | ✅ | — |
-| model-profile | mixed | mixed | mixed | **opus** | mixed |
+| Layer | minimum | default | senior | god | antigravity-full | codex-full |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| agents · commands · skills · launchers | ✅ | ✅ | ✅ | ✅ | ✅ | skills + launchers |
+| config-defaults (security deny-list) | ✅ | ✅ | ✅ | ✅ | — | — |
+| gost-report persona config | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| baseline rules (`CLAUDE.md` / `rules/agentpipe-baseline.md`) | — | ✅ | ✅ | ✅ | ✅ | — |
+| attribution-fix (git commit-msg hook + settings) | — | ✅ | ✅ | ✅ | — | — |
+| gost-validation Stop hook | — | ✅ | ✅ | ✅ | ✅ | — |
+| Stop sound hook | — | — | ✅ | ✅ | ✅ | ✅ |
+| thinking summaries | — | — | ✅ | ✅ | — | — |
+| settings defaults (`effortLevel=xhigh` + disable non-essential traffic env) | — | — | ✅ | ✅ | — | — |
+| ccstatusline (`statusLine`, install-if-missing) | — | — | — | ✅ | — | — |
+| caveman (third-party `curl\|bash`, gated) | — | — | — | ✅ | — | — |
+| MinerU pre-warm (~3 GB, gated) | — | — | — | ✅ | — | — |
+| GitHub CLI `gh` (install if missing, gated) | — | — | — | ✅ | — | — |
+| `claude-skip` shell alias (dangerous, gated) | — | — | — | ✅ | — | — |
+| `@playwright/cli` + its skill (if missing, gated) | — | — | — | ✅ | — | — |
+| model-profile | mixed | mixed | mixed | **opus** | mixed | mixed |
 
 - **`minimum`** — tools + safety only. Installs the agents/commands/skills, the launchers, the security deny-list, and the gost-report persona template, and nothing that mutates your global git config or installs a session hook. Good first install if you want to keep your environment untouched.
 - **`default`** — exactly the no-flag `bash install.sh` behavior, named so `--preset default --dry` documents the baseline.
@@ -162,17 +178,16 @@ So `--preset god --no-caveman --no-mineru` gives you the full god bundle minus t
 - **`god`** — everything, on the opus model profile (~5× the per-session cost). Notification sound is deliberately left **off** (it duplicates the Stop beep). The external/dangerous steps are each **gated** — interactive `y/N` (default **N**), skipped in non-interactive shells (CI, piped installs) with a pointer to run them later:
   - **caveman** is third-party code. agentpipe fetches a **pinned commit SHA** (never the moving `main`), **verifies its sha256 before running it**, and refuses on mismatch — so an `y` authorizes the exact bytes the maintainer reviewed, not whatever upstream HEAD is at install time. Needs node≥18.
   - **MinerU** pre-warms doc2kb's ~3 GB tier. Heavy/third-party code is never auto-installed.
-  - **gh** is installed via the system package manager only if missing; never intrudes when present.
-  - **claude-skip** writes a `claude-skip` alias to your shell rc (zsh/bash) or PowerShell `$PROFILE`, behind a security warning. It is **removed by `--uninstall`** (marker-scoped) — see the reversibility note below.
   - **gh** is installed via the system package manager (brew/apt/dnf/pacman/zypper/winget) **only if it's missing** — never intrudes when `gh` is already on PATH.
-  - **claude-skip** adds a `claude-skip` shell alias for `claude --dangerously-skip-permissions`, behind a loud security warning. It's named `claude-skip` (not `claude`) on purpose, so the permission-bypass is an explicit per-invocation opt-in; plain `claude` stays safe.
+  - **claude-skip** adds a `claude-skip` shell alias for `claude --dangerously-skip-permissions` to your shell rc (zsh/bash) or PowerShell `$PROFILE`, behind a loud security warning. It's named `claude-skip` (not `claude`) on purpose, and is **removed by `--uninstall`** (marker-scoped).
   - **playwright** installs Microsoft's official `@playwright/cli` (pinned version) and its bundled agent skill (`npm i -g @playwright/cli@<pinned> && playwright-cli install --skills`) **only if no playwright cli/mcp is already set up**. agentpipe installs the tool; the skill ships with it (never vendored here).
   - **ccstatusline** only writes a `statusLine` block if you don't already have one (never clobbers) and renders via `npx` at runtime, so it's a no-op until Node.js is on PATH.
+- **`antigravity-full`** — the Antigravity-native bundle (implies `--target antigravity`): translated agents + commands as `/<name>` skills (`plan` → `arch-plan`) + domain skills + `rules/agentpipe-baseline.md` + gost-report persona config + `gost-report` Stop validation hook + Stop sound + launchers. Use this instead of `--preset god --target antigravity`, which would drop Claude-only layers.
 - **`codex-full`** — the Codex-native bundle: skills + gost-report persona config + Stop sound + launchers. It implies `--target codex` (unless you pass `--target` yourself). Use this instead of `--preset god --target codex`, which would silently drop every Claude-only layer; the installer warns and recommends `codex-full` if you do that.
 
 Per-layer override flags pair a `--with-*` and a `--no-*` for each gated/opt-in layer: `--with-mineru`/`--no-mineru`, `--with-env-defaults`/`--no-env-defaults`, `--with-ccstatusline`/`--no-ccstatusline`, `--with-caveman`/`--no-caveman`, `--with-gh`/`--no-gh`, `--with-claude-skip`/`--no-claude-skip`, `--with-playwright`/`--no-playwright`. All are mirrored as PowerShell switches.
 
-The preset is **not** persisted (re-running without `--preset` falls back to per-layer defaults). The one thing that does persist is the model profile: `god` sets it to opus, which is remembered the same way `--model-profile opus` is.
+The preset is **not** persisted (re-running without `--preset` falls back to per-layer defaults). On `--target claude`, the model profile persists in `settings.json` (`god` sets it to opus, remembered the same way `--model-profile opus` is).
 
 ### Reversibility
 
@@ -222,31 +237,35 @@ Pass `--no-config-defaults` (Bash) or `-NoConfigDefaults` (PowerShell) to skip t
 
 Each agent in `agents/*.md` declares the model it uses (`opus` or `sonnet`) in YAML frontmatter. The repo ships a **mixed** default: `architect` and `security` on opus (deep reasoning roles), the other seven on sonnet. The `--model-profile` flag lets you override that at install time:
 
-| Preset | What it does | Cost |
-|---|---|---|
-| `mixed` (default) | Byte-identical to source — `architect`+`security` on opus, the rest on sonnet | baseline |
-| `opus` | Every agent rewritten to opus | ~5× sonnet on heavy sessions |
-| `sonnet` | Every agent rewritten to sonnet | cheaper, lower reasoning ceiling |
+| Preset | Claude Code | Antigravity | Cost |
+|---|---|---|---|
+| `mixed` (default) | Byte-identical to source — `architect`+`security` on opus, the rest on sonnet | `architect`+`security` on `pro`, the rest on `inherit` | baseline |
+| `opus` | Every agent rewritten to `opus` | Every agent rewritten to `pro` | higher |
+| `sonnet` | Every agent rewritten to `sonnet` | Every agent rewritten to `flash` | lower |
 
-Source files in `agents/` are **never modified** — the rewrite happens at copy time. Your choice is persisted to `~/.claude/settings.json` under the key `agentpipeModelProfile`, so subsequent installs (including `update.sh`) reuse it without you having to repeat the flag. Pass the flag again to switch.
+Source files in `agents/` are **never modified** — the rewrite happens at copy time. On `--target claude`, your choice is persisted to `~/.claude/settings.json` under the key `agentpipeModelProfile`, so subsequent installs (including `update.sh`) reuse it without you having to repeat the flag. Pass the flag again to switch.
 
 ```bash
-bash install.sh --model-profile opus     # one-time switch — remembered
+bash install.sh --model-profile opus     # one-time switch — remembered on Claude
 bash update.sh                           # re-uses opus from settings.json
 bash install.sh --model-profile mixed    # reset to default
+bash install.sh --target antigravity --model-profile opus  # all Antigravity agents on pro
 ```
 
-`--diff` and `--dry` compare against the rewritten output (so a profile switch shows real drift, not phantom). `--pull` always strips back to canonical mixed defaults — the repo is never contaminated by your installed profile.
+`--diff` and `--dry` compare against the rewritten/translated output (so a profile switch shows real drift, not phantom). On Claude, `--pull` always strips back to canonical mixed defaults — the repo is never contaminated by your installed profile.
 
-The flag has no effect on `--target codex` (Codex doesn't install agents). Persistence is also skipped on codex.
+The flag has no effect on `--target codex` (Codex doesn't install agents). Persistence is also skipped on Codex and Antigravity.
 
 **Escape hatch.** If you want to override every subagent's model from outside the installer, set `CLAUDE_CODE_SUBAGENT_MODEL=opus` in your shell rc. This wins over the agent's frontmatter — but it overrides **all** subagents, including Claude Code's built-in `Plan` and `Explore`. The installer's `--model-profile` is more granular: it only touches agentpipe's nine agents, not the built-ins.
 
 ## CLAUDE.md Baseline (install-if-missing)
 
-By default, if `~/.claude/CLAUDE.md` does not exist, the installer copies a **neutral** baseline from `scripts/CLAUDE.md.example`. The baseline covers communication, honesty, scope, and workflow rules — explicitly **stack-agnostic**, no language-specific style opinions. If `~/.claude/CLAUDE.md` already exists, it is **never overwritten**.
+By default, the installer installs a **neutral**, stack-agnostic baseline from `scripts/CLAUDE.md.example` (communication, honesty, scope, and workflow rules — no language-specific style opinions):
 
-Pass `--no-claude-md` (Bash) or `-NoClaudeMd` (PowerShell) to skip the baseline copy. The file is also not modified on subsequent installer runs once it exists — agentpipe treats it as user-owned after first install.
+- **`--target claude`**: copies to `~/.claude/CLAUDE.md` only if it does not already exist.
+- **`--target antigravity`**: translates to an always-on global rule at `~/.gemini/config/rules/agentpipe-baseline.md` (`trigger: always_on`) only if neither that file nor an existing global `AGENTS.md` / `GEMINI.md` exists under `~/.gemini/config/` or `~/.gemini/`.
+
+Existing files are **never overwritten**. Pass `--no-claude-md` (Bash) or `-NoClaudeMd` (PowerShell) to skip the baseline copy. Once created, agentpipe treats the file as user-owned and never modifies or deletes it on reinstall or `--uninstall`.
 
 ## gost-report Validation Hook (`--no-gost-validation` to opt out)
 
@@ -256,7 +275,7 @@ If any hard-fail rule trips, the hook returns `{"decision": "block", "reason": "
 
 **Sentinel scoping** — the hook only validates `.docx` files that have a sibling `.gost-meta.json`. In projects that don't use `gost-report`, the hook is a ~5ms no-op (no sentinels found).
 
-**Crash safety** — the hook always exits 0, even on its own internal error. It cannot break the `Stop` pipeline.
+**Crash safety** — the hook always exits 0 (and prints `{}` for Antigravity), even on its own internal error or when Antigravity reports `fullyIdle: false` / `continuationActive: true`. It cannot break the `Stop` pipeline.
 
 Pass `--no-gost-validation` (Bash) or `-NoGostValidation` (PowerShell) to skip the hook. The validator script itself still ships with the skill regardless of the flag — `r.save()` always runs L1 validation in-library and raises `GostValidationError` on failures. The hook is the deterministic L2 backup that catches cases where the model bypassed `r.save()` (e.g. used `python-docx` directly, or edited the file via `Bash sed`).
 
@@ -266,7 +285,7 @@ Codex target intentionally skips this validation layer. The validator script sti
 
 Two **independent** opt-in flags, both off by default:
 
-- `--with-sound-hooks` (`-WithSoundHooks`) — installs only the `Stop` sound hook. Fires one beep when Claude or Codex finishes a turn. This is the typical "agent is done" cue most people want.
+- `--with-sound-hooks` (`-WithSoundHooks`) — installs only the `Stop` sound hook. Fires one beep when Claude, Antigravity, or Codex finishes a turn. This is the typical "agent is done" cue most people want.
 - `--with-notification-sound` (`-WithNotificationSound`) — installs only the Claude `Notification` sound hook. Fires when Claude is waiting for input or requests a permission.
 
 The OS-appropriate command is auto-detected:
@@ -276,7 +295,7 @@ The OS-appropriate command is auto-detected:
 - **WSL**: `powershell.exe -c '[console]::beep(800,200)'`
 - **Windows (PowerShell installer)**: `[console]::beep(880,150)` (Stop) / `[console]::beep(660,250)` (Notification)
 
-The merge is set-union — your existing hook entries are preserved. Claude writes to `~/.claude/settings.json`; Codex writes to `~/.codex/hooks.json`; Antigravity writes a named hook `agentpipe-stop-sound` to `~/.gemini/config/hooks.json`.
+The merge is set-union — your existing hook entries are preserved. Claude writes to `~/.claude/settings.json`; Codex writes to `~/.codex/hooks.json`; Antigravity writes a named hook `agentpipe-stop-sound` to `~/.gemini/config/hooks.json` (silencing audio stdout before printing `{}` so Antigravity's strict JSON parser succeeds cleanly).
 
 Codex will show its normal hook review prompt after a new or changed hook is installed. The installer does not pre-trust hooks in `config.toml`.
 
@@ -307,7 +326,7 @@ By default, on `--target claude`, the installer suppresses the `Co-Authored-By: 
 1. **Settings keys.** Writes the modern `attribution: { commit: "", pr: "" }` (the official, current way to hide attribution) **and** the legacy `includeCoAuthoredBy: false` (kept for backward compat with older Claude Code that doesn't read `attribution`). Both keys are deep-merged into `~/.claude/settings.json` — existing user keys are preserved.
 2. **Global git `commit-msg` hook.** Copies `scripts/git-hooks/commit-msg` to `~/.git-templates/hooks/commit-msg` and points `git config --global init.templateDir` at `~/.git-templates`. The hook strips both trailers (including model-named variants like `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>`) and any resulting blank lines from every commit message, so anything that slips past the settings keys still gets cleaned up.
 
-**Opt out:** pass `--no-attribution-fix` (Bash) or `-NoAttributionFix` (PowerShell). The flag has no effect on `--target codex`.
+**Opt out:** pass `--no-attribution-fix` (Bash) or `-NoAttributionFix` (PowerShell). The flag has no effect on `--target codex` or `--target antigravity`.
 
 **Existing repos.** New repos created via `git init` after the installer runs inherit the hook automatically. **Existing repos are not modified** — `git init` inside an already-initialized repo does not refresh hooks. To apply the hook to an existing repo, either run `git init` inside it (a no-op for everything except hooks; safe), or copy `~/.git-templates/hooks/commit-msg` into `.git/hooks/` manually.
 
@@ -337,11 +356,13 @@ One-shot upgrade — preferred entry point:
 
 ```bash
 cd agentpipe
-bash update.sh        # bash on macOS/Linux/WSL/Git Bash
-.\update.ps1          # PowerShell on Windows
+bash update.sh                        # Claude Code on macOS/Linux/WSL/Git Bash
+bash update.sh --target antigravity   # Antigravity on macOS/Linux/WSL/Git Bash
+.\update.ps1                          # Claude Code on Windows PowerShell
+.\update.ps1 -Target antigravity      # Antigravity on Windows PowerShell
 ```
 
-`update.sh` / `update.ps1` are thin wrappers around `install.sh --update` / `install.ps1 -Update` (both still work for backward compat). They forward extra args, so `bash update.sh --target codex --no-claude-md` is valid.
+`update.sh` / `update.ps1` are thin wrappers around `install.sh --update` / `install.ps1 -Update` (both still work for backward compat). They forward extra args, so `bash update.sh --target antigravity --no-claude-md` and `bash update.sh --target codex` are valid.
 
 `--update` runs `git pull --ff-only` first; if your working tree has uncommitted changes or the remote has diverged, it stops with a clear error so nothing is clobbered. Equivalent to `git pull && bash install.sh` when both succeed.
 
@@ -357,13 +378,13 @@ The installer overwrites existing files — your installed agents and commands w
 
 ## Verify Installation
 
-After installing, open Claude Code in any project and try:
+After installing, open Claude Code or Antigravity in any project and try:
 
 ```
 /onboard
 ```
 
-If you see the onboarding pipeline start, installation was successful.
+If you see the onboarding pipeline start, installation was successful. (In Antigravity, architecture planning is invoked as `/arch-plan` instead of `/plan` so it doesn't shadow Antigravity's built-in `/plan`.)
 
 ## After Install: Terminal & Keybindings
 
@@ -402,8 +423,12 @@ Caveat: `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` is a no-op on Opus 4.7 (always a
 
 After installation, you can customize agents, commands, and skills for your specific project:
 
-- **Project-level overrides**: Create `.claude/agents/`, `.claude/commands/`, or `.claude/skills/` in your project directory. Project-level files take precedence over global ones.
-- **Edit installed files**: Modify files in `~/.claude/agents/`, `~/.claude/commands/`, `~/.claude/skills/` directly. Note: re-running the installer will overwrite your changes.
+- **Project-level overrides**:
+  - Claude Code: create `.claude/agents/`, `.claude/commands/`, or `.claude/skills/` in your project directory.
+  - Antigravity: create `.agents/agents/`, `.agents/skills/`, `.agents/rules/`, or `.agents/hooks.json` in your project directory.
+  - Codex CLI: create `.codex/skills/` in your project directory.
+  Project-level files take precedence over global ones.
+- **Edit installed files**: Modify files in `~/.claude/`, `~/.gemini/config/`, or `~/.codex/` directly. Note: re-running the installer will overwrite repo-owned files.
 - **Fork and modify**: Fork this repo, customize, and install from your fork.
 
 ## Building Release Archives

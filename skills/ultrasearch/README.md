@@ -1,6 +1,6 @@
 # ultrasearch (agentpipe skill)
 
-Thesis-level literature research for Claude Code / Codex CLI.
+Thesis-level literature research for Claude Code / Codex CLI / Google Antigravity.
 
 Queries open academic APIs (OpenAlex, Semantic Scholar, arXiv), downloads OA PDFs, parses them with `pymupdf4llm`, embeds with `allenai-specter`, stores in a persistent `sqlite-vec` corpus, and synthesizes a structured markdown report with grounded `[Sn]` → DOI citations.
 
@@ -14,16 +14,15 @@ Queries open academic APIs (OpenAlex, Semantic Scholar, arXiv), downloads OA PDF
 ## Quick start
 
 ```bash
-# 1. install
-bash /Volumes/Dev/agentpipe/install.sh --skills-only
+# 1. install (add --target codex or --target antigravity if needed)
+bash install.sh --skills-only
 
 # 2. set env vars
 export OPENALEX_API_KEY="..."        # free at https://openalex.org/account
 export UNPAYWALL_EMAIL="you@example.com"
 
-# 3. invoke
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py ultrasearch.py \
-    "SSVEP-based BCIs neural prosthetics" \
+# 3. invoke (or python3 <skill_dir>/scripts/ensure_env.py ultrasearch.py ...)
+us "SSVEP-based BCIs neural prosthetics" \
     --max-papers 30 \
     --out /tmp/ssvep-review.md
 ```

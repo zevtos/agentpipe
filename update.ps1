@@ -6,13 +6,14 @@
     Equivalent to `.\install.ps1 -Update`. Forwards supported install args.
 .EXAMPLE
     .\update.ps1                          # update for Claude Code
+    .\update.ps1 -Target antigravity      # update for Antigravity
     .\update.ps1 -Target codex            # update for Codex CLI
-    .\update.ps1 -NoClaudeMd              # skip baseline CLAUDE.md install on update
+    .\update.ps1 -NoClaudeMd              # skip baseline rules install on update
     .\update.ps1 -WithSoundHooks          # opt-in: Stop sound hook only during update
     .\update.ps1 -WithNotificationSound   # opt-in: Claude Notification sound hook only during update
 #>
 param(
-    [ValidateSet("claude", "codex")]
+    [ValidateSet("claude", "codex", "antigravity")]
     [string]$Target = "claude",
     # Preset bundle — validated by install.ps1 (empty default = no preset).
     [string]$Preset = "",

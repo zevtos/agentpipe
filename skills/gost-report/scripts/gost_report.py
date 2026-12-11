@@ -1302,7 +1302,7 @@ class Report:
 
         # Авто-резолв путей: если project_root не задан — paths() обходит
         # стек вверх до user-скрипта, оттуда ищет маркер проекта (.git,
-        # Makefile, pyproject.toml, .claude). Используется figure() для
+        # Makefile, pyproject.toml, .gost-report, .agents, .claude). Используется figure() для
         # резолва относительных имён файлов и save() для дефолтного пути.
         if project_root is None:
             self._paths = paths()

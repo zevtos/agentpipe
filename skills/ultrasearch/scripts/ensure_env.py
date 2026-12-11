@@ -7,7 +7,7 @@ ensure_env.py — изолированное окружение для скил�
                       $ULTRASEARCH_HOME | $AGENTPIPE_HOME/ultrasearch |
                       ${XDG_DATA_HOME:-~/.local/share}/agentpipe/ultrasearch/{venv,data}
                       (Windows: %LOCALAPPDATA%\\agentpipe\\ultrasearch\\...).
-                      Ключ — имя скилла, поэтому claude- и codex-таргеты делят venv+corpus.
+                      Ключ — имя скилла, поэтому claude-, codex- и antigravity-таргеты делят venv+corpus.
 
 Зачем это:
     Скилл тянет тяжёлые зависимости (torch ~150 MB на arm64, sentence-transformers,
@@ -49,7 +49,7 @@ PTH_NAME = "ultrasearch.pth"
 def _skill_state_dir() -> Path:
     """Durable per-skill state root (venv + data/corpus.db), OUTSIDE the volatile
     code dir so re-install / update / multi-target install never wipe it.
-    Keyed by skill NAME, so every install target (~/.claude, ~/.codex, ...)
+    Keyed by skill NAME, so every install target (~/.claude, ~/.codex, ~/.gemini/config, ...)
     converges on one dir. Precedence (highest first):
         $ULTRASEARCH_HOME (verbatim leaf) → $AGENTPIPE_HOME/<name>
         → ${XDG_DATA_HOME:-~/.local/share}/agentpipe/<name>   (POSIX)
