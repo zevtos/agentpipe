@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -77,9 +78,17 @@ def _list_kind(marker: str) -> str:
 
 
 class _Renderer:
-    def __init__(self, report, base_dir: Optional[Path]):
+    def __init__(self, report, base_dir: Optional[Path], path: Optional[Path] = None):
         self.r = report
         self.base = base_dir
+        self.path = path
+        self.prov = report.__dict__.get("_prov")
+
+    def _src(self, i: int, kind: str, **extra):
+        """Строки .md блока для обратного прохода gr (номера с 1)."""
+        if self.prov is None:
+            return nullcontext({})
+        return self.prov.md_block(self.path, i + 1, i + 1, kind, **extra)
 
     # ---- inline ----
     def inline(self, text: str) -> str:
@@ -103,47 +112,71 @@ class _Renderer:
             if not stripped:
                 i += 1
                 continue
+            if stripped.startswith("<!--"):
+                # Комментарий (в т.ч. «<!-- TODO(gr): … -->» от обратного прохода gr).
+                while i < n and "-->" not in lines[i]:
+                    i += 1
+                i += 1
+                continue
+            start = i
             if stripped.startswith("```"):
                 body = []
                 i += 1
                 while i < n and not lines[i].strip().startswith("```"):
                     body.append(lines[i])
                     i += 1
-                self.r.code("\n".join(body))
+                with self._src(start, "code") as src:
+                    self.r.code("\n".join(body))
                 i += 1
+                src["end"] = i
                 continue
             if stripped.startswith("$$"):
-                i = self._math(lines, i)
+                with self._src(start, "math") as src:
+                    i = self._math(lines, i)
+                src["end"] = i
                 continue
             m = _HEADING.match(stripped)
             if m:
-                self._heading(len(m.group(1)), m.group(2), _attrs(m.group(3)))
+                with self._src(start, "heading"):
+                    self._heading(len(m.group(1)), m.group(2), _attrs(m.group(3)))
                 i += 1
                 continue
             m = _DIRECTIVE.match(stripped)
             if m:
-                self._directive(m.group(1), m.group(2), m.group(3))
+                with self._src(start, "directive", name=m.group(1)):
+                    self._directive(m.group(1), m.group(2), m.group(3))
                 i += 1
                 continue
             m = _IMAGE.match(stripped)
             if m:
-                self._image(m.group(1), m.group(2), _attrs(m.group(3)))
+                with self._src(start, "image"):
+                    self._image(m.group(1), m.group(2), _attrs(m.group(3)))
                 i += 1
                 continue
             cap = _CAPTION.match(stripped)
             if cap and i + 1 < n and lines[i + 1].lstrip().startswith("|"):
-                i = self._table(lines, i + 1, cap.group(1), _attrs(cap.group(2)))
+                with self._src(start, "table") as src:
+                    i = self._table(lines, i + 1, cap.group(1), _attrs(cap.group(2)))
+                src["end"] = i
                 continue
             if stripped.startswith("|"):
-                i = self._table(lines, i, None, {})
+                with self._src(start, "table") as src:
+                    i = self._table(lines, i, None, {})
+                src["end"] = i
                 continue
             if _LIST_ITEM.match(line) and not stripped.startswith("**"):
-                i = self._list(lines, i)
+                with self._src(start, "list") as src:
+                    i = self._list(lines, i, src)
+                src["end"] = i
                 continue
             if stripped.startswith(">"):
-                i = self._quote(lines, i)
+                with self._src(start, "note") as src:
+                    i = self._quote(lines, i)
+                src["end"] = i
                 continue
-            i = self._paragraph(lines, i)
+            with self._src(start, "paragraph") as src:
+                i = self._paragraph(lines, i)
+            src["end"] = i
 
     def _paragraph(self, lines: List[str], i: int) -> int:
         buf = []
@@ -159,7 +192,7 @@ class _Renderer:
     def _starts_block(line: str) -> bool:
         """Строка начинает новый блок, а не продолжает абзац."""
         s = line.strip()
-        if s.startswith(("```", "$$", ">", "|")) or _HEADING.match(s):
+        if s.startswith(("```", "$$", ">", "|", "<!--")) or _HEADING.match(s):
             return True
         if s.startswith("\\") and _DIRECTIVE.match(s):
             return True
@@ -304,20 +337,25 @@ class _Renderer:
             self.r.set_label(attrs["id"], num)
         return i
 
-    def _list(self, lines: List[str], i: int) -> int:
+    def _list(self, lines: List[str], i: int, src: Optional[Dict[str, Any]] = None) -> int:
         items: List[Tuple[int, str, str]] = []      # (отступ, маркер, текст)
+        spans: List[List[int]] = []                 # строки пунктов (с 1), для gr
         while i < len(lines):
             m = _LIST_ITEM.match(lines[i])
             if m and not lines[i].strip().startswith("**"):
                 items.append((len(m.group(1).expandtabs(4)), m.group(2), m.group(3).strip()))
+                spans.append([i + 1, i + 1])
                 i += 1
                 continue
             if lines[i].strip() and items and lines[i].startswith((" ", "\t")):
                 ind, mk, txt = items[-1]
                 items[-1] = (ind, mk, txt + " " + lines[i].strip())
+                spans[-1][1] = i + 1
                 i += 1
                 continue
             break
+        if src is not None:
+            src["items"] = spans
         tree, kinds = self._nest(items, 0, items[0][0] if items else 0)
         kind = _list_kind(items[0][1]) if items else "bullet"
         nested = kinds or ("numbered" if kind != "numbered" else "bullet")
@@ -408,5 +446,6 @@ def _where_pairs(text: str):
     return pairs if len(pairs) > 1 else text
 
 
-def render(report, text: str, *, base_dir: Optional[Path] = None) -> None:
-    _Renderer(report, base_dir).run(text)
+def render(report, text: str, *, base_dir: Optional[Path] = None,
+           path: Optional[Path] = None) -> None:
+    _Renderer(report, base_dir, path).run(text)

@@ -54,6 +54,18 @@ from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
 from _paths import paths, _caller_file, _find_root
+try:
+    from gost_report_sync.record import (Recorder as _Recorder, ModuleProxy as _ModuleProxy,
+                                         recorded as _recorded, SyncGuardError)
+    from gost_report_sync import state as _sync_state
+except ImportError:                       # частичная установка: без обратного прохода
+    _Recorder = _ModuleProxy = _sync_state = None
+
+    class SyncGuardError(RuntimeError):
+        pass
+
+    def _recorded(_name):
+        return lambda fn: fn
 from typography import (NBHY, glue_short_words, normalize_dashes, required_nbsp,
                         split_emphasis, typograf)
 
@@ -552,16 +564,30 @@ def _load_gost_env() -> Dict[str, str]:
     Работа за другого человека (заказ, сестра): в subject-конфиге
     `GOST_REPORT_IGNORE_GLOBAL_CONFIG=1` отключает глобальный слой, чтобы
     личные ФИО/группа владельца не протекли на чужой титул."""
+    return _load_gost_env_layers()[0]
+
+
+def _load_gost_env_layers() -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
+    """То же, что _load_gost_env, плюс откуда взят каждый ключ:
+    {"src": "global"|"subject"|"os", "path": …} — куда писать правку титула."""
     subject = _find_subject_config()
     subject_env = _parse_config_file(subject) if subject is not None else {}
     ignore_global = subject_env.get(
         f"{_ENV_PREFIX}IGNORE_GLOBAL_CONFIG", "").strip().lower() in _TRUTHY_ENV
-    merged = {} if ignore_global else _parse_config_file(_config_file_path())
+    origin: Dict[str, Dict[str, str]] = {}
+    if ignore_global:
+        merged: Dict[str, str] = {}
+    else:
+        cfg_path = _config_file_path()
+        merged = _parse_config_file(cfg_path)
+        origin.update({k: {"src": "global", "path": str(cfg_path)} for k in merged})
     merged.update(subject_env)
+    origin.update({k: {"src": "subject", "path": str(subject)} for k in subject_env})
     for key, val in os.environ.items():
         if key.startswith(_ENV_PREFIX) and val:
             merged[key] = val
-    return merged
+            origin[key] = {"src": "os"}
+    return merged, origin
 
 
 # Маркер заглушек из install-template config.env.example. Значение, содержащее
@@ -574,7 +600,8 @@ def _is_placeholder(value: str) -> bool:
     return _PLACEHOLDER_TOKEN in (value or "").upper()
 
 
-def _apply_env_overrides(cfg: TitleConfig) -> TitleConfig:
+def _apply_env_overrides(cfg: TitleConfig,
+                         origins: Optional[Dict[str, Any]] = None) -> TitleConfig:
     """Накладывает env поверх TitleConfig. Env побеждает build.py, если
     непустое и не заглушка. Пустое/отсутствующее/заглушка-env — оставляет
     значение из build.py.
@@ -582,15 +609,21 @@ def _apply_env_overrides(cfg: TitleConfig) -> TitleConfig:
     Особый случай: GOST_REPORT_STUDENT_NAMES — список через запятую,
     перекрывает только cfg.student_names (не student_name).
     """
-    env = _load_gost_env()
+    env, layer = _load_gost_env_layers()
     for field_name in _ENV_STR_FIELDS:
         env_key = f"{_ENV_PREFIX}{field_name.upper()}"
         env_val = env.get(env_key, "")
         if env_val and not _is_placeholder(env_val):
             setattr(cfg, field_name, env_val)
+            if origins is not None:
+                origins[field_name] = dict(layer.get(env_key, {"src": "os"}), key=env_key)
     names_raw = env.get(f"{_ENV_PREFIX}STUDENT_NAMES", "")
     if names_raw and not _is_placeholder(names_raw):
         cfg.student_names = [n.strip() for n in names_raw.split(",") if n.strip()]
+        if origins is not None:
+            origins["student_names"] = dict(
+                layer.get(f"{_ENV_PREFIX}STUDENT_NAMES", {"src": "os"}),
+                key=f"{_ENV_PREFIX}STUDENT_NAMES")
     for key, val in env.items():
         if key.startswith(_ENV_EXTRA_PREFIX) and val and not _is_placeholder(val):
             cfg.extra = {**cfg.extra, key[len(_ENV_EXTRA_PREFIX):].lower(): val}
@@ -605,6 +638,31 @@ def _env_flag(name: str) -> bool:
     Префикс GOST_REPORT_ добавляется автоматически. Truthy: 1/true/yes/on/да."""
     return _load_gost_env().get(
         f"{_ENV_PREFIX}{name}", "").strip().lower() in _TRUTHY_ENV
+
+
+def _title_origins(title_in: Dict[str, Any], env_origins: Dict[str, Any],
+                   profile) -> Dict[str, Any]:
+    """Откуда каждое поле титула: env-слой, build.py, дефолт TitleConfig или
+    профиль. По этому обратный проход решает, куда писать правку из Word."""
+    defaults = {f.name: f.default for f in TitleConfig.__dataclass_fields__.values()
+                if isinstance(f.default, str)}
+    out: Dict[str, Any] = {}
+    for name in _ENV_STR_FIELDS:
+        if name in env_origins:
+            out[name] = env_origins[name]
+            continue
+        value = title_in.get(name, "")
+        if value and value != defaults.get(name, ""):
+            out[name] = {"src": "build"}
+        elif value:
+            out[name] = {"src": "default"}
+        elif isinstance(getattr(profile, name, None), str) and getattr(profile, name):
+            out[name] = {"src": "profile"}
+        else:
+            out[name] = {"src": "empty"}
+    if "student_names" in env_origins:
+        out["student_names"] = env_origins["student_names"]
+    return out
 
 
 def _resolve_student_label(cfg: TitleConfig) -> str:
@@ -1121,6 +1179,9 @@ class Report:
                  allow_dashes: bool = False,
                  use_env: bool = True):
         self._doc = Document()
+        # Обратный проход gr: какой вызов создал какой блок (gost_report_sync).
+        self._prov = (_Recorder(self) if _Recorder is not None
+                      and _sync_state.enabled() else None)
         self._typography = typography
         self._allow_dashes = allow_dashes
         self._saved_docx: Optional[Path] = None
@@ -1134,12 +1195,16 @@ class Report:
         # use_env=False: только то, что передано в TitleConfig (работа за
         # другого человека без правки os.environ в build.py).
         title = title if title is not None else TitleConfig()
-        self._title = _apply_env_overrides(title) if use_env else title
+        title_in = {f: getattr(title, f) for f in _ENV_STR_FIELDS}
+        origins: Dict[str, Any] = {}
+        self._title = _apply_env_overrides(title, origins) if use_env else title
         # profile: объект, имя стиля («mbi»), путь к .toml/.json или None —
         # тогда GOST_REPORT_PROFILE из env/.gost-report.env, иначе ИТМО.
         profile = _resolve_profile_arg(profile, use_env=use_env)
         _validate_profile(profile)
         self._profile = profile
+        if self._prov is not None:
+            self._prov.title_origins = _title_origins(title_in, origins, profile)
         # Обязательные поля титула нужны только когда титул строится.
         if self._has_title_page:
             self._check_title_fields()
@@ -1462,7 +1527,11 @@ class Report:
         if name in modules:
             attached = self.__dict__.setdefault("_attached", {})
             if name not in attached:
-                attached[name] = modules[name].attach(self)
+                api = modules[name].attach(self)
+                prov = self.__dict__.get("_prov")
+                if prov is not None and name != "ref":
+                    api = _ModuleProxy(api, prov, name)
+                attached[name] = api
             return attached[name]
         raise AttributeError(name)
 
@@ -1877,6 +1946,12 @@ class Report:
 
         return table
 
+    def _title_tag(self, p, template: str, caps: bool = False) -> None:
+        """Шаблон строки титула ({поле}) — куда писать правку из Word."""
+        prov = self.__dict__.get("_prov")
+        if prov is not None and p is not None:
+            prov.title_line(p, template, caps)
+
     def _build_title_page(self):
         self._title_header()
         self._add_blank_paragraphs(_TITLE_TOP_GAP)
@@ -1894,17 +1969,17 @@ class Report:
         """Министерство → университет → факультет."""
         ministry = self._resolve("ministry")
         if ministry:
-            self._add_paragraph(ministry)
+            self._title_tag(self._add_paragraph(ministry), "{ministry}")
         university_full = self._resolve("university_full")
         if university_full:
-            self._add_paragraph(university_full)
+            self._title_tag(self._add_paragraph(university_full), "{university_full}")
         university_short = self._resolve("university_short")
         if university_short:
-            self._add_paragraph(university_short)
+            self._title_tag(self._add_paragraph(university_short), "{university_short}")
         faculty = self._resolve("faculty")
         if faculty:
             self._add_paragraph()
-            self._add_paragraph(faculty, italic=True)
+            self._title_tag(self._add_paragraph(faculty, italic=True), "{faculty}")
 
     def _title_work_block(self) -> None:
         """Вид работы (+ номер) → дисциплина → тема → вариант."""
@@ -1912,17 +1987,21 @@ class Report:
         work_type_text = cfg.work_type
         if cfg.work_number:
             work_type_text = f"{work_type_text} {cfg.work_number}".strip()
-        self._add_paragraph(work_type_text, size=self._title_large,
-                            bold=True)
+        self._title_tag(self._add_paragraph(work_type_text, size=self._title_large,
+                                            bold=True),
+                        "{work_type} {work_number}" if cfg.work_number else "{work_type}")
         if cfg.discipline:
-            self._add_paragraph(f"по дисциплине «{cfg.discipline}»",
-                                size=self._title_large)
+            self._title_tag(self._add_paragraph(f"по дисциплине «{cfg.discipline}»",
+                                                size=self._title_large),
+                            "по дисциплине «{discipline}»")
         if cfg.topic:
-            self._add_paragraph(cfg.topic, size=self._title_large)
+            self._title_tag(self._add_paragraph(cfg.topic, size=self._title_large),
+                            "{topic}")
         if cfg.variant:
             self._add_paragraph()
-            self._add_paragraph(f"Вариант №{cfg.variant}",
-                                size=self._title_large)
+            self._title_tag(self._add_paragraph(f"Вариант №{cfg.variant}",
+                                                size=self._title_large),
+                            "Вариант №{variant}")
 
     def _title_student_block(self) -> None:
         """Правый блок студента, раскладка — profile.title_student_layout:
@@ -1939,38 +2018,40 @@ class Report:
         rest_indent = block_indent + Cm(
             _RIGHT_BLOCK_REST_INDENT.cm * self._profile.body_font_size / 14)
 
+        group_tpl = self._profile.title_group_template.replace("{group}", "{student_group}")
+        name_tpl = "{student_name}" if not cfg.student_names else None
         if self._profile.title_student_layout == "label_group":
-            self._add_runs_paragraph(
+            self._title_tag(self._add_runs_paragraph(
                 [
                     StyledRun(student_label, underline=True),
                     StyledRun(f": {group_text}"),
                 ],
                 align=WD_ALIGN_PARAGRAPH.LEFT,
                 left_indent=self._right_block_indent,
-            )
+            ), "{student_label}: " + group_tpl)
             rest = names
             rest_indent = block_indent
         else:
-            self._add_runs_paragraph(
+            self._title_tag(self._add_runs_paragraph(
                 [StyledRun(group_text, underline=True)],
                 align=WD_ALIGN_PARAGRAPH.LEFT,
                 left_indent=self._right_block_indent,
-            )
+            ), group_tpl)
             first, *rest = names
-            self._add_runs_paragraph(
+            self._title_tag(self._add_runs_paragraph(
                 [
                     StyledRun(student_label, underline=True),
                     StyledRun(f": {first}"),
                 ],
                 align=WD_ALIGN_PARAGRAPH.LEFT,
                 left_indent=self._right_block_indent,
-            )
+            ), "{student_label}: " + (name_tpl or "{students}"))
         for extra_name in rest:
-            self._add_runs_paragraph(
+            self._title_tag(self._add_runs_paragraph(
                 [StyledRun(extra_name)],
                 align=WD_ALIGN_PARAGRAPH.LEFT,
                 left_indent=rest_indent,
-            )
+            ), name_tpl or "{students}")
 
     def _title_teacher_block(self) -> None:
         """Преподаватель: метка → "<степень> <должность> ФИО"."""
@@ -1979,25 +2060,29 @@ class Report:
             return
         self._add_paragraph(left_indent=self._right_block_indent,
                             align=WD_ALIGN_PARAGRAPH.LEFT)
-        self._add_runs_paragraph(
+        self._title_tag(self._add_runs_paragraph(
             [
                 StyledRun(cfg.teacher_label, underline=True),
                 StyledRun(":"),
             ],
             align=WD_ALIGN_PARAGRAPH.LEFT,
             left_indent=self._right_block_indent,
-        )
+        ), "{teacher_label}:")
         parts = []
+        tpl = []
         if cfg.teacher_degree:
             parts.append(cfg.teacher_degree)
+            tpl.append("{teacher_degree}")
         if cfg.teacher_position:
             parts.append(cfg.teacher_position)
+            tpl.append("{teacher_position}")
         parts.append(cfg.teacher_name)
-        self._add_paragraph(
+        tpl.append("{teacher_name}")
+        self._title_tag(self._add_paragraph(
             " ".join(parts),
             align=WD_ALIGN_PARAGRAPH.LEFT,
             left_indent=self._right_block_indent,
-        )
+        ), " ".join(tpl))
 
     def _title_footer(self) -> None:
         """Город и год — плавающая borderless-таблица, прижатая к нижнему
@@ -2005,10 +2090,15 @@ class Report:
         cfg = self._title
         city = self._resolve("city")
         footer_lines = []
+        templates = []
         if city:
             footer_lines.append(city)
+            templates.append("{city}")
         footer_lines.append(cfg.year)
-        self._add_bottom_anchored_block(footer_lines)
+        templates.append("{year}")
+        table = self._add_bottom_anchored_block(footer_lines)
+        for row, tpl in zip(table.rows, templates):
+            self._title_tag(row.cells[0].paragraphs[0], tpl)
 
     # --------------------------------------------------------
     # Публичный API: контент основного текста
@@ -2065,15 +2155,19 @@ class Report:
                 + ". Метка ставится в label= у r.figure/r.table/r.formula/"
                   "r.appendix или {#метка} в Markdown.")
 
-    def markdown(self, text: str, *, base_dir: Optional[Union[str, Path]] = None) -> None:
+    @_recorded("markdown")
+    def markdown(self, text: str, *, base_dir: Optional[Union[str, Path]] = None,
+                 _path: Optional[Path] = None) -> None:
         """Текст работы в Markdown: заголовки, абзацы, списки, таблицы,
         рисунки, формулы, примечания, команды \\toc, \\appendix{…} и др.
         Оформление — из профиля. Синтаксис: scripts/markdown_input.py,
         references/api.md («Markdown»)."""
         import markdown_input
         markdown_input.render(self, text,
-                              base_dir=Path(base_dir) if base_dir else None)
+                              base_dir=Path(base_dir) if base_dir else None,
+                              path=_path)
 
+    @_recorded("include")
     def include(self, path: Union[str, Path]) -> None:
         """r.markdown(содержимое файла). Относительный путь — от build.py,
         затем от корня проекта и docs/. Картинки — от каталога файла."""
@@ -2088,8 +2182,9 @@ class Report:
                     f"r.include: {path!r} не найден (искал от: "
                     + ", ".join(str(b) for b in bases) + ")")
             p = found
-        self.markdown(p.read_text(encoding="utf-8"), base_dir=p.parent)
+        self.markdown(p.read_text(encoding="utf-8"), base_dir=p.parent, _path=p.resolve())
 
+    @_recorded("toc")
     def toc(self):
         """Вставляет автоматическое оглавление (поле Word TOC). Заголовок
         — `profile.toc_title` (по умолчанию «СОДЕРЖАНИЕ» в GOST_PROFILE,
@@ -2233,6 +2328,7 @@ class Report:
         self._prev_heading = p
         return p, run, text
 
+    @_recorded("h1")
     def h1(self, text: str, *, numbered: Optional[bool] = None,
            toc: bool = True):
         """Заголовок 1 уровня. Поведение управляется профилем:
@@ -2257,6 +2353,7 @@ class Report:
                 self._doc.core_properties.title = " ".join(text.split())
         self._just_broke_page = False
 
+    @_recorded("subtitle")
     def subtitle(self, text: str, *, italic: Optional[bool] = None,
                  bold: Optional[bool] = None,
                  line_spacing: Optional[float] = None,
@@ -2287,15 +2384,18 @@ class Report:
         self._prev_kind = "subtitle"
         return p
 
+    @_recorded("h2")
     def h2(self, text: str, *, numbered: Optional[bool] = None,
            toc: bool = True):
         self._heading(2, text, numbered, toc)
 
+    @_recorded("h3")
     def h3(self, text: str, *, numbered: Optional[bool] = None,
            toc: bool = True):
         self._heading(3, text, numbered, toc)
 
     # ---- проза ----
+    @_recorded("text")
     def text(self, text: str, *, bold=False, italic=False,
              markup: Optional[bool] = None, lead: Optional[str] = None,
              indent: bool = True, align: Optional[str] = None,
@@ -2322,6 +2422,7 @@ class Report:
         self._prev_kind = "text"
         return p
 
+    @_recorded("task")
     def task(self, text: str):
         self.add_inline_paragraph(
             text,
@@ -2332,12 +2433,14 @@ class Report:
         )
         self._prev_kind = "text"
 
+    @_recorded("blank")
     def blank(self, count: int = 1) -> None:
         """Пустые строки основного текста (count штук)."""
         for _ in range(count):
             self._add_paragraph()
         self._prev_kind = "blank"
 
+    @_recorded("code")
     def code(self, code: str):
         prof = self._profile
         for line in code.split("\n"):
@@ -2374,6 +2477,7 @@ class Report:
             )
         return resolved
 
+    @_recorded("figure")
     def figure(self, image, caption: str, *,
                width_cm: Optional[float] = None,
                explication: Optional[str] = None,
@@ -2458,6 +2562,7 @@ class Report:
         self._prev_kind = "figure"
         return number
 
+    @_recorded("formula")
     def formula(self, latex: str, *, where=None, label: Optional[str] = None):
         """Вставляет формулу из LaTeX как нативное Word-уравнение (OMML).
 
@@ -2536,6 +2641,7 @@ class Report:
         if trPr.find(qn(tag)) is None:
             trPr.append(OxmlElement(tag))
 
+    @_recorded("table")
     def table(self, rows: Sequence[Sequence[str]], caption: str = "",
               *, has_header: bool = True,
               widths: Optional[Sequence[float]] = None,
@@ -2883,6 +2989,7 @@ class Report:
                 self._list_v2(sub, nested, nested, level + 1)
         self._prev_kind = "list"
 
+    @_recorded("numbered")
     def numbered(self, items, *, nested: str = "bullet"):
         """Нумерованный список «1.» (профиль: numbered_format "%1)" → «1)»).
         Пункт ("текст", [вложенные]) — вложенный список вида nested."""
@@ -2891,6 +2998,7 @@ class Report:
         self._list(items, style_name="List Number")
         self._prev_kind = "list"
 
+    @_recorded("bullet")
     def bullet(self, items, *, nested: str = "numbered"):
         """Маркированный список (профиль: bullet_char "–" по ГОСТ).
         Пункт ("текст", [вложенные]) — вложенный список вида nested."""
@@ -2899,6 +3007,7 @@ class Report:
         self._list(items, style_name="List Bullet")
         self._prev_kind = "list"
 
+    @_recorded("lettered")
     def lettered(self, items, *, nested: str = "numbered"):
         """Перечисление «а)», «б)», … без ё, з, й, о, ч, ъ, ы, ь (profile.list_letters)
         — для пунктов, на которые ссылаются в тексте. Пункт ("текст",
@@ -2916,6 +3025,7 @@ class Report:
             st.base_style = styles["Normal"]
             return st
 
+    @_recorded("keywords")
     def keywords(self, words, *, uppercase: bool = True):
         """Ключевые слова реферата: прописными, в строку через запятые, без
         абзацного отступа, без переносов и без точки в конце. words — список
@@ -2944,6 +3054,7 @@ class Report:
         self._prev_kind = "text"
         return p
 
+    @_recorded("volume_line")
     def volume_line(self, template: Optional[str] = None, **values):
         """Строка объёма реферата: «… содержит {pages} с., {figures} рис.,
         {tables} табл., {sources} {sources_word}, {appendices} прил.»
@@ -3001,6 +3112,7 @@ class Report:
         mk(end)
         return result_run
 
+    @_recorded("note")
     def note(self, text, *, label: Optional[str] = None, example: bool = False):
         """Примечание по ГОСТ: одно — «Примечание – Текст» с абзацного отступа;
         несколько (список) — «Примечания:», затем «1. Текст», «2. Текст».
@@ -3027,10 +3139,12 @@ class Report:
                 self._append_inline(q, item, size=size)
         self._prev_kind = "text"
 
+    @_recorded("example")
     def example(self, text, *, label: Optional[str] = None):
         """Пример по ГОСТ: оформляется как примечание («Пример – …»)."""
         return self.note(text, label=label, example=True)
 
+    @_recorded("appendix")
     def appendix(self, title: str, status: str = "обязательное", *,
                  letter: Optional[str] = None,
                  label: Optional[str] = None) -> str:
@@ -3073,6 +3187,7 @@ class Report:
         self._prev_heading = p
         return letter
 
+    @_recorded("page_break")
     def page_break(self):
         """Следующий блок начнётся с новой страницы.
 
@@ -3144,6 +3259,11 @@ class Report:
         self._resolve_refs()
         pages_needed = self._fill_volume_lines()
         _strip_python_docx_fingerprints(self._doc)
+        prov = self.__dict__.get("_prov")
+        if prov is not None:
+            # Правки из Word не теряются молча: копия + ошибка «запусти gr».
+            from gost_report_sync.record import guard_overwrite
+            guard_overwrite(self, target.resolve())
         self._write(target)
         if (self._continuation or pages_needed) and layout is not False:
             import layout as _layout
@@ -3151,6 +3271,15 @@ class Report:
                                     required=bool(layout))
         target = target.resolve()
         self._saved_docx = target
+        if prov is not None:
+            # Снимок для обратного прохода — сразу после записи, даже если
+            # валидатор дальше упадёт: иначе следующий gr принял бы правки
+            # скрипта за правки в Word.
+            try:
+                from gost_report_sync.record import after_save
+                after_save(self, target)
+            except Exception as e:      # синхронизация не роняет сборку
+                sys.stderr.write(f"gost-report: снимок для gr не записан ({e}).\n")
 
         # Картинки уже встроены байтами в .docx — tmp-PNG модулей больше не нужны.
         self._cleanup()
