@@ -856,8 +856,8 @@ def extract(
             f"{mangled['mangled_cells']}/{mangled['table_cells']} table cells "
             f"(ratio {mangled['ratio']}) suggestive of visual math/equation "
             "layout that pymupdf4llm cannot represent faithfully — re-extract "
-            "this PDF by reading the source file directly via the Read tool "
-            "(Claude's PDF reading renders the page) and overwrite the body "
+            "this PDF by reading the source file directly via your file-read tool "
+            "(PDF reading renders pages visually) and overwrite the body "
             "of this kb document with a manual transcription"
         )
 
@@ -903,7 +903,7 @@ def extract(
     if dropped is not None:
         remediation = (
             "Re-extract this PDF by reading the source file directly via "
-            "the Read tool and overwrite the body with a manual "
+            "your file-read tool and overwrite the body with a manual "
             "transcription of the remaining figures"
         )
         if replaced > 0:

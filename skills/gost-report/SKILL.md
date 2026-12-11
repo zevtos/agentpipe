@@ -124,7 +124,7 @@ r = Report(TitleConfig(
 └── ...
 ```
 
-Project root определяется автоматически (обход вверх до первого маркера: `.git/` → `Makefile` → `pyproject.toml` → `.gost-report/` → `.claude/`). Из этого выводятся:
+Project root определяется автоматически (обход вверх до первого маркера: `.git/` → `Makefile` → `pyproject.toml` → `.gost-report/` → `.agents/` → `.claude/`). Из этого выводятся:
 - `r.figure("name.png", ...)` — резолвится от `<project>/docs/figures/`
 - `r.save()` без аргумента — кладёт в `<project>/docs/report.docx`
 - `p = paths()` — явный доступ к путям через атрибуты: `p.root`, `p.docs`, `p.figures`, `p.tables`, `p.out`, `p.tex` (frozen dataclass, НЕ кортеж — распаковка `root, docs, ... = paths()` упадёт). Импортируется оттуда же: `from gost_report import Report, TitleConfig, paths`
