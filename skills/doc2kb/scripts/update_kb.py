@@ -47,11 +47,27 @@ CANONICAL_KEYS = (
     "headings", "tokens_estimated", "warnings",
 )
 
-UPDATE_SH = """#!/usr/bin/env bash
+UPDATE_SH = r"""#!/usr/bin/env bash
 # Self-updating doc2kb KB. Edit or add docs/*.md, then run ./update_kb.sh.
 # Stamps frontmatter on new docs + regenerates INDEX/manifest. Idempotent.
 set -euo pipefail
-SKILL="${DOC2KB_SKILL:-$HOME/.claude/skills/doc2kb}"
+SKILL="${DOC2KB_SKILL:-}"
+if [[ -z "$SKILL" ]]; then
+  for d in \
+    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/doc2kb" \
+    "${GEMINI_CONFIG_DIR:-$HOME/.gemini/config}/skills/doc2kb" \
+    "${CODEX_HOME:-$HOME/.codex}/skills/doc2kb" \
+    "$HOME/.agents/skills/doc2kb"; do
+    if [[ -f "$d/scripts/ensure_env.py" ]]; then
+      SKILL="$d"
+      break
+    fi
+  done
+fi
+if [[ -z "$SKILL" ]]; then
+  echo "doc2kb skill not found; set DOC2KB_SKILL=/path/to/doc2kb" >&2
+  exit 1
+fi
 KB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec python3 "$SKILL/scripts/ensure_env.py" update_kb.py "$KB_DIR" "$@"
 """

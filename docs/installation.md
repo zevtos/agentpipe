@@ -25,7 +25,7 @@ cd agentpipe
 
 ### What Gets Installed
 
-The installer supports two targets via `--target`:
+The installer supports three targets via `--target`:
 
 **`--target claude`** (default) — copies agents, commands, and skills to your Claude Code config directory:
 
@@ -36,6 +36,19 @@ The installer supports two targets via `--target`:
   skills/                 <- skill folders (each contains SKILL.md + optional scripts/references)
     gost-report/
 ```
+
+**`--target antigravity`** — copies skills to Antigravity's global config directory (`~/.gemini/config/`, overridable via `GEMINI_CONFIG_DIR`) and registers the `gost-report` Stop validation hook in `~/.gemini/config/hooks.json`:
+
+```
+~/.gemini/config/
+  skills/                 <- skill folders (same format as Claude/Codex)
+    gost-report/
+    doc2kb/
+    ultrasearch/
+  hooks.json              <- agentpipe-gost-validation (+ optional agentpipe-stop-sound)
+```
+
+Agents and commands are skipped for Antigravity. To expose `doc2kb` search as an MCP tool in Antigravity, run `dkb mcp install --client antigravity` (or `dkb mcp install`, which auto-detects installed clients).
 
 **`--target codex`** — copies skills to Codex's native skills directory:
 
@@ -77,8 +90,8 @@ The skill becomes globally available across all your conversations on that accou
 
 | Flag | Bash | PowerShell | Description |
 |------|------|------------|-------------|
-| Preset | `--preset <name>` | `-Preset <name>` | Apply a bundle: `minimum`, `default`, `senior`, `god`, `codex-full` (see [Install Presets](#install-presets)) |
-| Target | `--target <name>` | `-Target <name>` | Install for `claude` (default) or `codex` |
+| Preset | `--preset <name>` | `-Preset <name>` | Apply a bundle: `minimum`, `default`, `senior`, `god`, `codex-full`, `antigravity-full` (see [Install Presets](#install-presets)) |
+| Target | `--target <name>` | `-Target <name>` | Install for `claude` (default), `antigravity`, or `codex` |
 | Dry run | `--dry` | `-Dry` | Show what would be copied without copying |
 | Diff | `--diff` | `-Diff` | Show differences between repo and installed files |
 | Pull | `--pull` | `-Pull` | Copy installed files back to repo (reverse sync) |
@@ -87,8 +100,8 @@ The skill becomes globally available across all your conversations on that accou
 | No attribution-fix | `--no-attribution-fix` | `-NoAttributionFix` | Skip Co-Authored-By suppression layer (see below) |
 | No config-defaults | `--no-config-defaults` | `-NoConfigDefaults` | Skip $schema + autoUpdatesChannel + cleanupPeriodDays + spinnerTipsEnabled + permissions.deny |
 | No CLAUDE.md | `--no-claude-md` | `-NoClaudeMd` | Skip neutral CLAUDE.md baseline (default: install-if-missing) |
-| No gost-validation | `--no-gost-validation` | `-NoGostValidation` | Skip gost-report Stop-hook validator (default-on for claude target) |
-| Skills only | `--skills-only` | `-SkillsOnly` | Copy only `skills/*` — skip agents, commands, and every `settings.json`/hook layer. Composes with both targets and with `--dry`/`--diff`/`--pull`/`--uninstall` |
+| No gost-validation | `--no-gost-validation` | `-NoGostValidation` | Skip gost-report Stop-hook validator (default-on for claude and antigravity targets) |
+| Skills only | `--skills-only` | `-SkillsOnly` | Copy only `skills/*` — skip agents, commands, and every `settings.json`/hook layer. Composes with all targets and with `--dry`/`--diff`/`--pull`/`--uninstall` |
 | No launchers | `--no-launchers` | `-NoLaunchers` | Skip the `gr`/`us`/`dkb` CLI launchers (installed with the skills onto `~/.local/bin`, `$AGENTPIPE_BIN_DIR` to override; skipped, never clobbered, if a same-named command already exists on PATH) |
 | With sound hooks | `--with-sound-hooks` | `-WithSoundHooks` | Opt-in: Stop sound hook only (one beep when Claude or Codex finishes) |
 | With notification sound | `--with-notification-sound` | `-WithNotificationSound` | Opt-in: Claude-only Notification sound hook (permission/wait-for-input) |
@@ -237,9 +250,9 @@ Pass `--no-claude-md` (Bash) or `-NoClaudeMd` (PowerShell) to skip the baseline 
 
 ## gost-report Validation Hook (`--no-gost-validation` to opt out)
 
-By default, on `--target claude`, the installer adds a `Stop` hook to `~/.claude/settings.json` that runs the `gost-report` skill's `validate.py` after every model turn. The validator scans the working directory for `*.gost-meta.json` sentinel files (written by `gost_report.Report.save()` next to each generated `.docx`), then validates each described `.docx` against ГОСТ 7.32 deterministic rules — em-dash leakage in body text, missing or non-monotonic figure/table captions, bare LaTeX in prose, placeholder name leaks, and a small bank of AI-tone phrases.
+By default, on `--target claude` and `--target antigravity`, the installer adds a `Stop` hook (`~/.claude/settings.json` for Claude; `~/.gemini/config/hooks.json` named hook `agentpipe-gost-validation` for Antigravity) that runs the `gost-report` skill's `validate.py` after every model turn. The validator reads `cwd`/`workspacePaths` from stdin JSON when provided, scans for `*.gost-meta.json` sentinel files (written by `gost_report.Report.save()` next to each generated `.docx`), then validates each described `.docx` against ГОСТ 7.32 deterministic rules — em-dash leakage in body text, missing or non-monotonic figure/table captions, bare LaTeX in prose, placeholder name leaks, and a small bank of AI-tone phrases.
 
-If any hard-fail rule trips, the hook returns `{"decision": "block", "reason": "..."}` JSON, which Claude Code feeds back to the model as a continuation reason. The model then sees the violation list and self-corrects on the next turn — without `SKILL.md` containing any prose about "remember to validate."
+If any hard-fail rule trips, the hook returns `{"decision": "block", "reason": "..."}` for Claude Code or `{"decision": "continue", "reason": "..."}` for Antigravity (auto-detected from stdin JSON or forced via `--hook-format`), which the host feeds back to the model as a continuation reason. The model then sees the violation list and self-corrects on the next turn — without `SKILL.md` containing any prose about "remember to validate."
 
 **Sentinel scoping** — the hook only validates `.docx` files that have a sibling `.gost-meta.json`. In projects that don't use `gost-report`, the hook is a ~5ms no-op (no sentinels found).
 
@@ -263,7 +276,7 @@ The OS-appropriate command is auto-detected:
 - **WSL**: `powershell.exe -c '[console]::beep(800,200)'`
 - **Windows (PowerShell installer)**: `[console]::beep(880,150)` (Stop) / `[console]::beep(660,250)` (Notification)
 
-The merge is set-union — your existing hook entries are preserved. Claude writes to `~/.claude/settings.json`; Codex writes to `~/.codex/hooks.json`.
+The merge is set-union — your existing hook entries are preserved. Claude writes to `~/.claude/settings.json`; Codex writes to `~/.codex/hooks.json`; Antigravity writes a named hook `agentpipe-stop-sound` to `~/.gemini/config/hooks.json`.
 
 Codex will show its normal hook review prompt after a new or changed hook is installed. The installer does not pre-trust hooks in `config.toml`.
 
@@ -271,7 +284,7 @@ On Claude, **both flags together** are allowed but warned. `Notification` often 
 
 ### Resetting Sound Hooks (`--clean-sound-hooks`)
 
-`--clean-sound-hooks` (`-CleanSoundHooks`) is an **action** (like `--uninstall`) that strips every sound-hook entry from the target hook config: `~/.claude/settings.json` for Claude or `~/.codex/hooks.json` for Codex. Useful if:
+`--clean-sound-hooks` (`-CleanSoundHooks`) is an **action** (like `--uninstall`) that strips every sound-hook entry from the target hook config: `~/.claude/settings.json` for Claude, `~/.codex/hooks.json` for Codex, or `~/.gemini/config/hooks.json` for Antigravity. Useful if:
 
 - You earlier installed both hooks (the previous default, before this flag split) and want to keep only one.
 - You want a clean slate before re-adding with the new single-purpose flags.

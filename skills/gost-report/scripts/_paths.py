@@ -9,7 +9,7 @@ Project root определяется обходом вверх от caller'а �
     2. Makefile               (lab-конвенция)
     3. pyproject.toml         (Python-проекты)
     4. .gost-report/          (дефолтная папка build-скрипта)
-    5. .claude/               (легаси Claude Code-проекты, last resort)
+    5. .agents/ / .claude/    (проектные папки агентов, кроме самого $HOME)
     6. Path.cwd() + RuntimeWarning (fallback)
 
 "Contains marker" not "is marker" — скрипт внутри `<project>/.gost-report/`
@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Optional
 
 
-_MARKERS = (".git", "Makefile", "pyproject.toml", ".gost-report", ".claude")
+_MARKERS = (".git", "Makefile", "pyproject.toml", ".gost-report", ".agents", ".claude")
+_HOME_EXCLUDED_MARKERS = frozenset({".agents", ".claude"})
 
 
 @dataclass(frozen=True)
@@ -45,8 +46,14 @@ def _find_root(start: Path) -> Optional[Path]:
     start = start.resolve()
     if start.is_file():
         start = start.parent
+    try:
+        home = Path.home().resolve()
+    except Exception:
+        home = None
     for candidate in (start, *start.parents):
         for marker in _MARKERS:
+            if home is not None and candidate == home and marker in _HOME_EXCLUDED_MARKERS:
+                continue
             if (candidate / marker).exists():
                 return candidate
     return None
@@ -82,7 +89,7 @@ def paths(start: Optional[Path] = None) -> ProjectPaths:
     fallback на Path.cwd() с RuntimeWarning.
 
     Маркеры project root: .git → Makefile → pyproject.toml → .gost-report →
-    .claude. First-match
+    .agents → .claude. First-match
     wins (ближайший проект, не самый внешний). Если ни один не найден,
     fallback к start (или cwd) с warning.
     """

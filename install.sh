@@ -7,6 +7,7 @@ set -euo pipefail
 # Usage:
 #   bash install.sh                       # install for Claude Code (default)
 #   bash install.sh --target codex        # install for Codex CLI (skills only)
+#   bash install.sh --target antigravity  # install for Antigravity (skills + hooks + launchers)
 #   bash install.sh --dry                 # preview what would change
 #   bash install.sh --diff                # show repo vs installed differences
 #   bash install.sh --pull                # copy installed back to repo
@@ -41,12 +42,18 @@ set -euo pipefail
 #                in non-interactive shells.
 #   codex-full — Codex-native bundle: skills + gost-config + Stop sound + launchers
 #                (implies --target codex unless --target is given).
+#   antigravity-full — Antigravity-native bundle: skills + gost-config +
+#                gost-validation Stop hook + Stop sound + launchers (implies
+#                --target antigravity unless --target is given).
 #
 # Targets:
 #   claude (default) — copies agents, commands, and skills to ~/.claude/
 #   codex            — copies skills to ~/.codex/skills/.
 #                      Agents and commands are NOT installed: Codex agents use a different
 #                      TOML format and Codex CLI doesn't support custom slash commands.
+#   antigravity      — copies skills to ~/.gemini/config/skills/ + gost-report
+#                      Stop validation hook to ~/.gemini/config/hooks.json + CLI launchers.
+#                      Agents and commands are skipped (Antigravity uses its own format).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION=$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "unknown")
@@ -209,6 +216,9 @@ Targets:
   codex             Install skills only to ~/.codex/skills/ (Codex CLI).
                     Codex agents use TOML (different format) and Codex CLI
                     has no custom slash commands; both are skipped.
+  antigravity       Install skills to ~/.gemini/config/skills/, gost-report Stop
+                    validation hook to ~/.gemini/config/hooks.json, and launchers.
+                    Agents and commands are skipped.
 
 Actions:
   (no action)   Install
@@ -218,7 +228,8 @@ Actions:
   --update      git pull --ff-only, then install (one-shot upgrade to latest)
   --uninstall   Remove installed files
   --clean-sound-hooks  Strip every sound hook entry (Stop+Notification) from
-                ~/.claude/settings.json or ~/.codex/hooks.json. Leaves non-sound hooks intact
+                ~/.claude/settings.json, ~/.codex/hooks.json, or
+                ~/.gemini/config/hooks.json. Leaves non-sound hooks intact
                 (gost-validation, user customs). Use to reset before re-adding
                 with --with-sound-hooks / --with-notification-sound.
   --version     Show version
@@ -241,9 +252,12 @@ Presets (--preset <name>): one bundle instead of stacking flags. A preset sets
               interactive y/N confirm.
   codex-full  Codex-native bundle (implies --target codex unless --target is set):
               skills + gost-config + Stop sound + launchers.
+  antigravity-full  Antigravity-native bundle (implies --target antigravity unless
+              --target is set): skills + gost-config + gost-validation + Stop sound
+              + launchers.
 
 Options:
-  --preset <name>           Apply a preset bundle (minimum|default|senior|god|codex-full).
+  --preset <name>           Apply a preset bundle (minimum|default|senior|god|codex-full|antigravity-full).
   --with-env-defaults       Merge maxed perf/privacy defaults into settings.json:
                             effortLevel=xhigh (top-level) + env
                             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1. No secrets. senior/god imply it.
@@ -292,15 +306,15 @@ Options:
                             (never overwrites). Always off for codex.
   --no-gost-validation      Skip the deterministic Stop hook that runs gost-report's
                             validate.py against any .docx with a sibling sentinel file.
-                            On by default for --target claude — invisible to the model
-                            in normal flow, fires only when the generated .docx fails
-                            ГОСТ checks. Not installed for codex.
+                            On by default for --target claude and --target antigravity —
+                            invisible to the model in normal flow, fires only when the
+                            generated .docx fails ГОСТ checks. Not installed for codex.
   --skills-only             Copy only skills/* — skip agents, commands, and every
                             settings.json / hook layer (attribution, config-defaults,
                             CLAUDE.md baseline, sound hooks, thinking summaries,
-                            gost-validation). Works with both --target claude and
-                            --target codex. Composes with --dry / --diff / --pull /
-                            --uninstall, scoping each action to skills only.
+                            gost-validation). Works with all targets and composes with
+                            --dry / --diff / --pull / --uninstall, scoping each action
+                            to skills only.
   --no-launchers            Skip installing the gr/us/dkb CLI launchers onto PATH
                             (~/.local/bin by default; \$AGENTPIPE_BIN_DIR to override).
                             Launchers install with the skills unless a same-named
@@ -389,14 +403,20 @@ apply_preset() {
             _preset_set SOUND_HOOKS 1 SOUND_HOOKS_SET
             _preset_set LAUNCHERS 1 LAUNCHERS_SET
             ;;
+        antigravity-full)
+            if [[ "$TARGET_SET" -eq 0 ]]; then TARGET="antigravity"; fi
+            _preset_set GOST_VALIDATION 1 GOST_VALIDATION_SET
+            _preset_set SOUND_HOOKS 1 SOUND_HOOKS_SET
+            _preset_set LAUNCHERS 1 LAUNCHERS_SET
+            ;;
     esac
 }
 
 if [[ -n "$PRESET" ]]; then
     case "$PRESET" in
-        minimum|default|senior|god|codex-full) apply_preset "$PRESET" ;;
+        minimum|default|senior|god|codex-full|antigravity-full) apply_preset "$PRESET" ;;
         *)
-            err "Unknown --preset: $PRESET (use: minimum, default, senior, god, codex-full)"
+            err "Unknown --preset: $PRESET (use: minimum, default, senior, god, codex-full, antigravity-full)"
             exit 1
             ;;
     esac
@@ -421,8 +441,16 @@ case "$TARGET" in
         SKILLS_DST="$BASE/skills"
         LEGACY_CODEX_SKILLS_DST="$HOME/.agents/skills"
         ;;
+    antigravity)
+        # Antigravity global customizations live in ~/.gemini/config/ (override via GEMINI_CONFIG_DIR).
+        BASE="${GEMINI_CONFIG_DIR:-$HOME/.gemini/config}"
+        AGENTS_DST=""    # Antigravity subagents use native tool names & plugin layout — skipped
+        COMMANDS_DST=""  # Commands are Claude-specific — skipped
+        SKILLS_DST="$BASE/skills"
+        LEGACY_CODEX_SKILLS_DST=""
+        ;;
     *)
-        err "Unknown target: $TARGET (use 'claude' or 'codex')"
+        err "Unknown target: $TARGET (use 'claude', 'codex', or 'antigravity')"
         exit 1
         ;;
 esac
@@ -451,7 +479,7 @@ if [[ "$SKILLS_ONLY" -eq 1 ]]; then
 fi
 
 skills_only_notice() {
-    if [[ "$SKILLS_ONLY" -eq 1 && "$TARGET" == "claude" ]]; then
+    if [[ "$SKILLS_ONLY" -eq 1 && ( "$TARGET" == "claude" || "$TARGET" == "antigravity" ) ]]; then
         warn "--skills-only — skipped agents/, commands/, and all settings/hook layers"
     fi
 }
@@ -461,6 +489,9 @@ codex_skip_notice() {
         warn "Codex CLI has no custom slash commands — skipped commands/"
         warn "Codex agents use a different TOML format — skipped agents/. See README for details."
         info "Codex skills installed to ~/.codex/skills/."
+    elif [[ "$TARGET" == "antigravity" ]]; then
+        info "Antigravity skills installed to $SKILLS_DST (commands/ and agents/ skipped)."
+        info "Tip: run 'dkb mcp install --client antigravity' to register doc2kb MCP search."
     fi
 }
 
@@ -922,7 +953,7 @@ do_gost_config_dry() {
 # Stop, producing two beeps in sequence at the end of a chat.
 
 stop_sound_active() {
-    [[ ( "$TARGET" == "claude" || "$TARGET" == "codex" ) && "$SOUND_HOOKS" -eq 1 ]]
+    [[ ( "$TARGET" == "claude" || "$TARGET" == "codex" || "$TARGET" == "antigravity" ) && "$SOUND_HOOKS" -eq 1 ]]
 }
 
 notification_sound_active() {
@@ -960,6 +991,27 @@ _merge_sound_hook() {
     local event="$1" cmd="$2"
     if ! command -v python3 >/dev/null 2>&1; then
         warn "python3 not found — skipping sound hook ($event)"
+        return 0
+    fi
+    if [[ "$TARGET" == "antigravity" ]]; then
+        # Antigravity hooks.json uses top-level named hooks with flat Stop handler arrays,
+        # and parses stdout as protojson ({} allows stop cleanly).
+        local hook_config="$BASE/hooks.json"
+        local agy_cmd="($cmd); printf '{}\\n'"
+        local payload
+        payload=$(CMD="$agy_cmd" python3 -c '
+import json, os
+print(json.dumps({
+    "agentpipe-stop-sound": {
+        "Stop": [{"type": "command", "command": os.environ["CMD"], "timeout": 10}]
+    }
+}))
+')
+        if python3 "$JSON_MERGE" "$hook_config" "$payload" 2>/dev/null; then
+            log "hooks.json/agentpipe-stop-sound.Stop (sound: $(uname -s)) merged"
+        else
+            warn "hooks.json sound-hook merge failed ($event)"
+        fi
         return 0
     fi
     local hook_config="$BASE/settings.json"
@@ -1009,7 +1061,9 @@ warn_sound_overlap() {
 do_stop_sound_hook_dry() {
     stop_sound_active || return 0
     echo "Sound hook (Stop):"
-    if [[ "$TARGET" == "codex" ]]; then
+    if [[ "$TARGET" == "antigravity" ]]; then
+        info "  + hooks.json/agentpipe-stop-sound.Stop ($(uname -s) auto-detected)"
+    elif [[ "$TARGET" == "codex" ]]; then
         info "  + hooks.json/hooks.Stop ($(uname -s) auto-detected)"
     else
         info "  + settings/hooks.Stop ($(uname -s) auto-detected)"
@@ -1033,7 +1087,7 @@ do_clean_sound_hooks() {
         exit 1
     fi
     local hook_config="$BASE/settings.json"
-    if [[ "$TARGET" == "codex" ]]; then
+    if [[ "$TARGET" == "codex" || "$TARGET" == "antigravity" ]]; then
         hook_config="$BASE/hooks.json"
     fi
     if [[ ! -f "$hook_config" ]]; then
@@ -1101,7 +1155,7 @@ do_thinking_summaries_dry() {
 # manual debugging.
 
 gost_validation_active() {
-    [[ "$TARGET" == "claude" && "$GOST_VALIDATION" -eq 1 ]]
+    [[ ( "$TARGET" == "claude" || "$TARGET" == "antigravity" ) && "$GOST_VALIDATION" -eq 1 ]]
 }
 
 do_gost_validation() {
@@ -1114,6 +1168,26 @@ do_gost_validation() {
     if [[ ! -f "$validate_path" ]]; then
         # Skill not installed in this run (--target codex would already have
         # exited via gost_validation_active false; but be defensive).
+        return 0
+    fi
+    if [[ "$TARGET" == "antigravity" ]]; then
+        local hooks_file="$BASE/hooks.json"
+        local payload
+        payload=$(VALIDATE_PATH="$validate_path" python3 -c '
+import json, os
+vp = os.environ["VALIDATE_PATH"]
+cmd = f"python3 \"{vp}\" --hook --hook-format antigravity 2>/dev/null || printf \"{{}}\\n\""
+print(json.dumps({
+    "agentpipe-gost-validation": {
+        "Stop": [{"type": "command", "command": cmd, "timeout": 30}]
+    }
+}))
+')
+        if python3 "$JSON_MERGE" "$hooks_file" "$payload" 2>/dev/null; then
+            log "hooks.json/agentpipe-gost-validation.Stop += gost-report validate (deterministic, invisible to model)"
+        else
+            warn "hooks.json gost-validation merge failed"
+        fi
         return 0
     fi
     local settings="$BASE/settings.json"
@@ -1136,8 +1210,46 @@ print(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c
 do_gost_validation_dry() {
     gost_validation_active || return 0
     echo "Gost-report validation hook:"
-    info "  + settings/hooks.Stop += gost-report validate (deterministic, default-on)"
+    if [[ "$TARGET" == "antigravity" ]]; then
+        info "  + hooks.json/agentpipe-gost-validation.Stop += gost-report validate (deterministic, default-on)"
+    else
+        info "  + settings/hooks.Stop += gost-report validate (deterministic, default-on)"
+    fi
     echo ""
+}
+
+do_antigravity_hooks_unfix() {
+    [[ "$TARGET" == "antigravity" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local hooks_file="$BASE/hooks.json"
+    [[ -f "$hooks_file" ]] || return 0
+    local removed
+    removed=$(python3 - "$hooks_file" <<'PY'
+import json, os, sys, tempfile
+p = sys.argv[1]
+try:
+    with open(p, "r", encoding="utf-8") as fh:
+        raw = fh.read()
+    d = json.loads(raw) if raw.strip() else {}
+except Exception:
+    print("0"); sys.exit(0)
+if not isinstance(d, dict):
+    print("0"); sys.exit(0)
+count = 0
+for key in ("agentpipe-gost-validation", "agentpipe-stop-sound"):
+    if key in d:
+        del d[key]
+        count += 1
+if count:
+    fd, tmp = tempfile.mkstemp(prefix=".hooks-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(p)) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=2, ensure_ascii=False); fh.write("\n")
+    os.replace(tmp, p)
+print(count)
+PY
+)
+    [[ "$removed" -gt 0 ]] && log "removed $removed agentpipe hook(s) from $hooks_file"
+    return 0
 }
 
 # --- Model-profile layer (claude target only) ---
@@ -1767,13 +1879,21 @@ print_preset_manifest() {
 }
 
 preset_codex_downgrade_notice() {
-    [[ "$TARGET" == "codex" ]] || return 0
-    case "$PRESET" in
-        minimum|default|senior|god)
-            warn "Preset '$PRESET' targets Claude Code; under --target codex only"
-            warn "  skills/gost-config/stop-sound/launchers apply. Use --preset codex-full."
-            ;;
-    esac
+    if [[ "$TARGET" == "codex" ]]; then
+        case "$PRESET" in
+            minimum|default|senior|god)
+                warn "Preset '$PRESET' targets Claude Code; under --target codex only"
+                warn "  skills/gost-config/stop-sound/launchers apply. Use --preset codex-full."
+                ;;
+        esac
+    elif [[ "$TARGET" == "antigravity" ]]; then
+        case "$PRESET" in
+            minimum|default|senior|god)
+                warn "Preset '$PRESET' targets Claude Code; under --target antigravity only"
+                warn "  skills/gost-config/gost-validation/stop-sound/launchers apply. Use --preset antigravity-full."
+                ;;
+        esac
+    fi
 }
 
 # --- Actions ---
@@ -1997,10 +2117,14 @@ do_uninstall() {
         do_config_defaults_unfix
     fi
 
-    # Reverse the marker-scoped god side-effects we CAN safely undo.
-    if [[ "$TARGET" == "claude" ]]; then
-        do_claude_skip_unfix
-        do_ccstatusline_unfix
+    # Reverse the marker-scoped god/target side-effects we CAN safely undo.
+    if [[ "$SKILLS_ONLY" -eq 0 ]]; then
+        if [[ "$TARGET" == "claude" ]]; then
+            do_claude_skip_unfix
+            do_ccstatusline_unfix
+        elif [[ "$TARGET" == "antigravity" ]]; then
+            do_antigravity_hooks_unfix
+        fi
     fi
 
     do_launchers_remove

@@ -4,11 +4,12 @@
     agentpipe — Install Script (Windows PowerShell)
 .DESCRIPTION
     Copies agents, commands, and skills from this repo to ~/.claude/ (Claude Code, default)
-    or ~/.codex/skills/ (Codex CLI, with -Target codex; agents and commands are skipped
-    because Codex agents use a different TOML format and Codex CLI has no custom slash commands).
+    or ~/.codex/skills/ (Codex CLI, with -Target codex; agents and commands are skipped)
+    or ~/.gemini/config/skills/ (Antigravity, with -Target antigravity; skills + hooks + launchers).
 .EXAMPLE
     .\install.ps1                          # install for Claude Code (default)
     .\install.ps1 -Target codex            # install for Codex CLI (skills only)
+    .\install.ps1 -Target antigravity      # install for Antigravity (skills + hooks + launchers)
     .\install.ps1 -Dry                     # preview what would be copied
     .\install.ps1 -Diff                    # show repo vs installed differences
     .\install.ps1 -Pull                    # copy installed back to repo
@@ -45,9 +46,11 @@
                   each gated by an interactive y/N)
       codex-full  Codex-native bundle (implies -Target codex): skills + gost-config +
                   Stop sound + launchers
+      antigravity-full  Antigravity-native bundle (implies -Target antigravity):
+                  skills + gost-config + gost-validation + Stop sound + launchers
 #>
 param(
-    [ValidateSet("claude", "codex")]
+    [ValidateSet("claude", "codex", "antigravity")]
     [string]$Target = "claude",
     # Preset bundle — validated manually below (empty default = no preset).
     [string]$Preset = "",
@@ -122,8 +125,8 @@ $ConfigDenyList = @(
 # target to codex unless -Target was given. Mirror of install.sh apply_preset.
 $Bound = $PSBoundParameters
 
-if ($Preset -and $Preset -notin @("minimum", "default", "senior", "god", "codex-full")) {
-    Write-Host "  Unknown -Preset: $Preset (use: minimum, default, senior, god, codex-full)" -ForegroundColor Red
+if ($Preset -and $Preset -notin @("minimum", "default", "senior", "god", "codex-full", "antigravity-full")) {
+    Write-Host "  Unknown -Preset: $Preset (use: minimum, default, senior, god, codex-full, antigravity-full)" -ForegroundColor Red
     exit 1
 }
 
@@ -159,9 +162,14 @@ switch ($Preset) {
         if (-not $Bound.ContainsKey("WithSoundHooks")) { $WithSoundHooks = $true }
         # launchers are on by default already
     }
+    "antigravity-full" {
+        if (-not $Bound.ContainsKey("Target"))         { $Target = "antigravity" }
+        if (-not $Bound.ContainsKey("WithSoundHooks")) { $WithSoundHooks = $true }
+        # gost-validation and launchers are on by default already
+    }
 }
 
-# Resolve destinations from target. Codex skills go to ~/.codex/skills/.
+# Resolve destinations from target.
 $LegacyCodexSkillsDst = $null
 switch ($Target) {
     "claude" {
@@ -177,6 +185,12 @@ switch ($Target) {
         $CommandsDst = $null
         $SkillsDst   = Join-Path $Base "skills"
         $LegacyCodexSkillsDst = Join-Path $LegacyCodexBase "skills"
+    }
+    "antigravity" {
+        $Base = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".gemini\config" }
+        $AgentsDst   = $null
+        $CommandsDst = $null
+        $SkillsDst   = Join-Path $Base "skills"
     }
 }
 
@@ -212,11 +226,14 @@ function Show-CodexSkipNotice {
         Write-Warn "Codex CLI has no custom slash commands - skipped commands/"
         Write-Warn "Codex agents use a different TOML format - skipped agents/. See README for details."
         Write-Info "Codex skills installed to ~/.codex/skills/."
+    } elseif ($Target -eq "antigravity") {
+        Write-Info "Antigravity skills installed to $SkillsDst (commands/ and agents/ skipped)."
+        Write-Info "Tip: run 'dkb mcp install --client antigravity' to register doc2kb MCP search."
     }
 }
 
 function Show-SkillsOnlyNotice {
-    if ($SkillsOnly -and $Target -eq "claude") {
+    if ($SkillsOnly -and ($Target -eq "claude" -or $Target -eq "antigravity")) {
         Write-Warn "-SkillsOnly - skipped agents/, commands/, and all settings/hook layers"
     }
 }
@@ -291,7 +308,7 @@ function Test-ClaudeMdActive {
 }
 
 function Test-StopSoundActive {
-    return (($Target -eq "claude" -or $Target -eq "codex") -and $WithSoundHooks)
+    return (($Target -eq "claude" -or $Target -eq "codex" -or $Target -eq "antigravity") -and $WithSoundHooks)
 }
 
 function Test-NotificationSoundActive {
@@ -303,7 +320,7 @@ function Test-ThinkingSummariesActive {
 }
 
 function Test-GostValidationActive {
-    return ($Target -eq "claude" -and -not $NoGostValidation)
+    return (($Target -eq "claude" -or $Target -eq "antigravity") -and -not $NoGostValidation)
 }
 
 function Test-EnvDefaultsActive {
@@ -379,7 +396,7 @@ function Write-SettingsJson($settingsData) {
 }
 
 function Get-SoundHookConfigPath {
-    if ($Target -eq "codex") {
+    if ($Target -eq "codex" -or $Target -eq "antigravity") {
         return (Join-Path $script:Base "hooks.json")
     }
     return (Join-Path $script:Base "settings.json")
@@ -703,6 +720,17 @@ function Merge-SoundHook($eventName, $cmd) {
     }
     $base = $r.Hash
 
+    if ($Target -eq "antigravity") {
+        $agyCmd = "$cmd & echo {}"
+        $base["agentpipe-stop-sound"] = @{
+            Stop = @(@{ type = "command"; command = $agyCmd; timeout = 10 })
+        }
+        if (Write-SoundHookJson $base) {
+            Write-Ok "hooks.json/agentpipe-stop-sound.Stop (Windows beep) merged"
+        }
+        return
+    }
+
     $hooks = @{}
     if ($base.ContainsKey("hooks")) {
         $base["hooks"].PSObject.Properties | ForEach-Object {
@@ -759,7 +787,9 @@ function Warn-SoundOverlap {
 function Do-StopSoundHookDry {
     if (-not (Test-StopSoundActive)) { return }
     Write-Host "Sound hook (Stop):"
-    if ($Target -eq "codex") {
+    if ($Target -eq "antigravity") {
+        Write-Info "+ hooks.json/agentpipe-stop-sound.Stop (Windows beep)"
+    } elseif ($Target -eq "codex") {
         Write-Info "+ hooks.json/hooks.Stop (Windows beep)"
     } else {
         Write-Info "+ settings/hooks.Stop (Windows beep)"
@@ -789,65 +819,97 @@ function Do-CleanSoundHooks {
         exit 1
     }
     $base = $r.Hash
-    if (-not $base.ContainsKey("hooks")) {
-        Write-Info "no hooks section in $path - nothing to clean"
-        return
-    }
-
-    $hooksObj = $base["hooks"]
-    $hooks = @{}
-    if ($hooksObj -is [hashtable]) {
-        $hooksObj.GetEnumerator() | ForEach-Object { $hooks[$_.Key] = $_.Value }
-    } else {
-        $hooksObj.PSObject.Properties | ForEach-Object { $hooks[$_.Name] = $_.Value }
-    }
-
     $totalRemoved = 0
-    foreach ($eventName in @("Stop", "Notification")) {
-        if (-not $hooks.ContainsKey($eventName)) { continue }
-        $entries = @($hooks[$eventName])
-        $newEntries = @()
-        foreach ($entry in $entries) {
-            $inner = @()
-            $hasInner = $false
-            if ($entry -is [hashtable] -and $entry.ContainsKey("hooks")) {
-                $inner = @($entry["hooks"])
-                $hasInner = $true
-            } elseif ($entry.PSObject -and ($entry.PSObject.Properties.Name -contains "hooks")) {
-                $inner = @($entry.hooks)
-                $hasInner = $true
-            }
-            if (-not $hasInner) {
-                $newEntries += $entry
-                continue
-            }
-            $kept = @($inner | Where-Object { -not (Test-SoundCommand $_.command) })
-            $totalRemoved += ($inner.Count - $kept.Count)
-            if ($kept.Count -gt 0) {
-                $newEntry = @{ hooks = $kept }
-                if ($entry -is [hashtable]) {
-                    foreach ($k in $entry.Keys) {
-                        if ($k -ne "hooks") { $newEntry[$k] = $entry[$k] }
-                    }
-                } else {
-                    $entry.PSObject.Properties | Where-Object { $_.Name -ne "hooks" } | ForEach-Object {
-                        $newEntry[$_.Name] = $_.Value
-                    }
+
+    if ($base.ContainsKey("hooks")) {
+        $hooksObj = $base["hooks"]
+        $hooks = @{}
+        if ($hooksObj -is [hashtable]) {
+            $hooksObj.GetEnumerator() | ForEach-Object { $hooks[$_.Key] = $_.Value }
+        } else {
+            $hooksObj.PSObject.Properties | ForEach-Object { $hooks[$_.Name] = $_.Value }
+        }
+
+        foreach ($eventName in @("Stop", "Notification")) {
+            if (-not $hooks.ContainsKey($eventName)) { continue }
+            $entries = @($hooks[$eventName])
+            $newEntries = @()
+            foreach ($entry in $entries) {
+                $inner = @()
+                $hasInner = $false
+                if ($entry -is [hashtable] -and $entry.ContainsKey("hooks")) {
+                    $inner = @($entry["hooks"])
+                    $hasInner = $true
+                } elseif ($entry.PSObject -and ($entry.PSObject.Properties.Name -contains "hooks")) {
+                    $inner = @($entry.hooks)
+                    $hasInner = $true
                 }
-                $newEntries += $newEntry
+                if (-not $hasInner) {
+                    $newEntries += $entry
+                    continue
+                }
+                $kept = @($inner | Where-Object { -not (Test-SoundCommand $_.command) })
+                $totalRemoved += ($inner.Count - $kept.Count)
+                if ($kept.Count -gt 0) {
+                    $newEntry = @{ hooks = $kept }
+                    if ($entry -is [hashtable]) {
+                        foreach ($k in $entry.Keys) {
+                            if ($k -ne "hooks") { $newEntry[$k] = $entry[$k] }
+                        }
+                    } else {
+                        $entry.PSObject.Properties | Where-Object { $_.Name -ne "hooks" } | ForEach-Object {
+                            $newEntry[$_.Name] = $_.Value
+                        }
+                    }
+                    $newEntries += $newEntry
+                }
+            }
+            if ($newEntries.Count -gt 0) {
+                $hooks[$eventName] = $newEntries
+            } else {
+                $hooks.Remove($eventName)
             }
         }
-        if ($newEntries.Count -gt 0) {
-            $hooks[$eventName] = $newEntries
+
+        if ($hooks.Count -eq 0) {
+            $base.Remove("hooks")
         } else {
-            $hooks.Remove($eventName)
+            $base["hooks"] = $hooks
         }
     }
 
-    if ($hooks.Count -eq 0) {
-        $base.Remove("hooks")
-    } else {
-        $base["hooks"] = $hooks
+    # Antigravity top-level named hooks: { "<name>": { "Stop": [{ type, command }] } }
+    foreach ($hookName in @($base.Keys)) {
+        if ($hookName -eq "hooks") { continue }
+        $specObj = $base[$hookName]
+        if (-not $specObj) { continue }
+        $spec = @{}
+        if ($specObj -is [hashtable]) {
+            $specObj.GetEnumerator() | ForEach-Object { $spec[$_.Key] = $_.Value }
+        } elseif ($specObj.PSObject) {
+            $specObj.PSObject.Properties | ForEach-Object { $spec[$_.Name] = $_.Value }
+        } else { continue }
+        $specChanged = $false
+        foreach ($eventName in @("Stop", "Notification")) {
+            if (-not $spec.ContainsKey($eventName)) { continue }
+            $entries = @($spec[$eventName])
+            $kept = @($entries | Where-Object { -not (Test-SoundCommand $_.command) })
+            $diff = $entries.Count - $kept.Count
+            if ($diff -gt 0) {
+                $totalRemoved += $diff
+                $specChanged = $true
+                if ($kept.Count -gt 0) { $spec[$eventName] = $kept } else { $spec.Remove($eventName) }
+            }
+        }
+        if ($specChanged) {
+            $hasEvents = $false
+            foreach ($v in $spec.Values) {
+                if ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string]) -and @($v).Count -gt 0) {
+                    $hasEvents = $true; break
+                }
+            }
+            if ($hasEvents) { $base[$hookName] = $spec } else { $base.Remove($hookName) }
+        }
     }
 
     if ($totalRemoved -gt 0) {
@@ -883,10 +945,10 @@ function Do-ThinkingSummariesDry {
     Write-Host ""
 }
 
-# --- gost-report validation hook (claude target only, default-on) ---
+# --- gost-report validation hook (claude + antigravity targets, default-on) ---
 # Mirror of install.sh's do_gost_validation. See that block for rationale.
 # Stop hook runs validate.py against any .docx with a sibling sentinel,
-# emits {"decision":"block","reason":"..."} JSON on failure. Always exits 0.
+# emits {"decision":"block"|"continue","reason":"..."} JSON on failure. Always exits 0.
 # Sentinel-only scoping → no false fires in non-gost-report projects.
 # Codex target skips this validation layer.
 
@@ -894,6 +956,23 @@ function Do-GostValidation {
     if (-not (Test-GostValidationActive)) { return }
     $validatePath = Join-Path $SkillsDst "gost-report\scripts\validate.py"
     if (-not (Test-Path $validatePath)) { return }
+
+    if ($Target -eq "antigravity") {
+        $r = Read-SoundHookJson
+        if (-not $r.Ok) {
+            Write-Warn "hooks.json has invalid JSON - skipping gost-validation"
+            return
+        }
+        $base = $r.Hash
+        $cmd = "python `"$validatePath`" --hook --hook-format antigravity 2>NUL || echo {}"
+        $base["agentpipe-gost-validation"] = @{
+            Stop = @(@{ type = "command"; command = $cmd; timeout = 30 })
+        }
+        if (Write-SoundHookJson $base) {
+            Write-Ok "hooks.json/agentpipe-gost-validation.Stop += gost-report validate (deterministic, invisible to model)"
+        }
+        return
+    }
 
     $r = Read-SettingsJson
     if (-not $r.Ok) {
@@ -942,8 +1021,31 @@ function Do-GostValidation {
 function Do-GostValidationDry {
     if (-not (Test-GostValidationActive)) { return }
     Write-Host "Gost-report validation hook:"
-    Write-Info "+ settings/hooks.Stop += gost-report validate (deterministic, default-on)"
+    if ($Target -eq "antigravity") {
+        Write-Info "+ hooks.json/agentpipe-gost-validation.Stop += gost-report validate (deterministic, default-on)"
+    } else {
+        Write-Info "+ settings/hooks.Stop += gost-report validate (deterministic, default-on)"
+    }
     Write-Host ""
+}
+
+function Do-AntigravityHooksUnfix {
+    if ($Target -ne "antigravity") { return }
+    $path = Get-SoundHookConfigPath
+    if (-not (Test-Path $path)) { return }
+    $r = Read-SoundHookJson
+    if (-not $r.Ok) { return }
+    $base = $r.Hash
+    $removed = 0
+    foreach ($k in @("agentpipe-gost-validation", "agentpipe-stop-sound")) {
+        if ($base.ContainsKey($k)) {
+            $base.Remove($k)
+            $removed++
+        }
+    }
+    if ($removed -gt 0 -and (Write-SoundHookJson $base)) {
+        Write-Ok "removed $removed agentpipe hook(s) from $path"
+    }
 }
 
 # --- Env-defaults layer (claude target only, opt-in; senior/god) ---
@@ -1333,10 +1435,12 @@ function Show-PresetManifest {
 }
 
 function Show-PresetCodexDowngradeNotice {
-    if ($Target -ne "codex") { return }
-    if ($Preset -in @("minimum", "default", "senior", "god")) {
+    if ($Target -eq "codex" -and $Preset -in @("minimum", "default", "senior", "god")) {
         Write-Warn "Preset '$Preset' targets Claude Code; under -Target codex only"
         Write-Warn "  skills/gost-config/stop-sound/launchers apply. Use -Preset codex-full."
+    } elseif ($Target -eq "antigravity" -and $Preset -in @("minimum", "default", "senior", "god")) {
+        Write-Warn "Preset '$Preset' targets Claude Code; under -Target antigravity only"
+        Write-Warn "  skills/gost-config/gost-validation/stop-sound/launchers apply. Use -Preset antigravity-full."
     }
 }
 
@@ -1718,10 +1822,14 @@ function Do-Uninstall {
         Do-ConfigDefaultsUnfix
     }
 
-    # Reverse the marker-scoped god side-effects we CAN safely undo.
-    if ($Target -eq "claude") {
-        Do-ClaudeSkipUnfix
-        Do-CcstatuslineUnfix
+    # Reverse the marker-scoped god/target side-effects we CAN safely undo.
+    if (-not $SkillsOnly) {
+        if ($Target -eq "claude") {
+            Do-ClaudeSkipUnfix
+            Do-CcstatuslineUnfix
+        } elseif ($Target -eq "antigravity") {
+            Do-AntigravityHooksUnfix
+        }
     }
 
     Do-LaunchersRemove

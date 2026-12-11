@@ -32,7 +32,7 @@ Subcommands:
     index     Phase 4.5 only — (re)build the search index of one KB
     query     search a KB, or every KB under a folder (alias: q)
     upgrade   bring every KB under a folder up to this doc2kb (index + catalog)
-    mcp       register / unregister the KB search as an MCP server in Claude Code
+    mcp       register / unregister the KB search as an MCP server (Claude / Antigravity)
     install   drop a `dkb` launcher onto your PATH (so you can type `dkb …`)
 
 `dkb <in> <out>` with two positional paths is shorthand for `dkb run <in> <out>`.
@@ -297,21 +297,51 @@ def _upgrade(roots: list[str], tier: Optional[str], dry_run: bool) -> int:
 MCP_NAME = "kb"
 
 
-def _mcp(action: str, extra_kbs: list[str]) -> int:
-    """Register kb_mcp.py with Claude Code (user scope), remove it, or print the
-    config for another MCP client."""
+def _antigravity_mcp_config() -> Path:
+    base = Path(os.environ.get("GEMINI_CONFIG_DIR") or "~/.gemini/config").expanduser()
+    return base / "mcp_config.json"
+
+
+def _antigravity_present() -> bool:
     import shutil
-    server = str(SCRIPTS_DIR / "kb_mcp.py")
-    env = {}
-    if extra_kbs:
-        env["DOC2KB_KBS"] = os.pathsep.join(str(Path(k).expanduser().resolve())
-                                            for k in extra_kbs)
-    # `python3` from PATH survives interpreter upgrades; a versioned path does not
-    py = shutil.which("python3") or sys.executable
-    spec = {"command": py, "args": [server], **({"env": env} if env else {})}
-    if action == "print":
-        print(json.dumps({"mcpServers": {MCP_NAME: spec}}, ensure_ascii=False, indent=2))
-        return 0
+    if shutil.which("agy"):
+        return True
+    return _antigravity_mcp_config().parent.is_dir()
+
+
+def _load_json_dict(path: Path) -> Optional[dict]:
+    if not path.is_file():
+        return {}
+    raw = path.read_text(encoding="utf-8")
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mcp_config-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _mcp_claude(action: str, py: str, server: str, env: dict[str, str],
+                spec: dict) -> int:
+    import shutil
     claude = shutil.which("claude")
     if not claude:
         return _fail("`claude` CLI not found on PATH — add the server by hand:\n"
@@ -329,9 +359,107 @@ def _mcp(action: str, extra_kbs: list[str]) -> int:
     cmd += ["--", py, server]
     rc = subprocess.run(cmd).returncode
     if rc == 0:
-        _info(f"registered MCP server `{MCP_NAME}` (tools: search, list) — new Claude Code "
-              "sessions pick it up; undo with `dkb mcp uninstall`")
+        _info(f"registered MCP server `{MCP_NAME}` in Claude Code (tools: search, list) — "
+              "new sessions pick it up; undo with `dkb mcp uninstall --client claude`")
     return rc
+
+
+def _mcp_antigravity(action: str, py: str, server: str, env: dict[str, str],
+                     spec: dict) -> int:
+    import shutil
+    agy = shutil.which("agy")
+    cfg_path = _antigravity_mcp_config()
+
+    if action == "status":
+        data = _load_json_dict(cfg_path)
+        if data is None:
+            return _fail(f"invalid JSON in {cfg_path}")
+        servers = data.get("mcpServers") if isinstance(data.get("mcpServers"), dict) else {}
+        if MCP_NAME in servers:
+            _info(f"Antigravity ({cfg_path}): `{MCP_NAME}` configured")
+            print(json.dumps({MCP_NAME: servers[MCP_NAME]}, ensure_ascii=False, indent=2))
+            return 0
+        _info(f"Antigravity ({cfg_path}): `{MCP_NAME}` not configured")
+        return 1
+
+    if agy:
+        subprocess.run([agy, "mcp", "remove", MCP_NAME],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if action == "uninstall":
+            _info(f"removed MCP server `{MCP_NAME}` from Antigravity")
+            return 0
+        # agy requires flags before <name>.
+        cmd = [agy, "mcp", "add"]
+        for k, v in env.items():
+            cmd += ["-e", f"{k}={v}"]
+        cmd += [MCP_NAME, py, server]
+        rc = subprocess.run(cmd).returncode
+        if rc == 0:
+            _info(f"registered MCP server `{MCP_NAME}` in Antigravity (tools: search, list) — "
+                  "new sessions pick it up; undo with `dkb mcp uninstall --client antigravity`")
+        return rc
+
+    # Antigravity App/IDE without `agy` CLI: update ~/.gemini/config/mcp_config.json directly.
+    data = _load_json_dict(cfg_path)
+    if data is None:
+        return _fail(f"invalid JSON in {cfg_path} — edit manually:\n"
+                     + json.dumps({"mcpServers": {MCP_NAME: spec}}, ensure_ascii=False, indent=2))
+    servers = dict(data.get("mcpServers")) if isinstance(data.get("mcpServers"), dict) else {}
+    if action == "uninstall":
+        if MCP_NAME in servers:
+            servers.pop(MCP_NAME, None)
+            data["mcpServers"] = servers
+            _write_json_atomic(cfg_path, data)
+        _info(f"removed MCP server `{MCP_NAME}` from Antigravity ({cfg_path})")
+        return 0
+    servers[MCP_NAME] = spec
+    data["mcpServers"] = servers
+    _write_json_atomic(cfg_path, data)
+    _info(f"registered MCP server `{MCP_NAME}` in Antigravity ({cfg_path}; tools: search, list) — "
+          "undo with `dkb mcp uninstall --client antigravity`")
+    return 0
+
+
+def _mcp(action: str, extra_kbs: list[str], client: str = "auto") -> int:
+    """Register kb_mcp.py with Claude Code and/or Antigravity (user scope),
+    remove it, check status, or print the JSON config for any MCP client."""
+    import shutil
+    server = str(SCRIPTS_DIR / "kb_mcp.py")
+    env = {}
+    if extra_kbs:
+        env["DOC2KB_KBS"] = os.pathsep.join(str(Path(k).expanduser().resolve())
+                                            for k in extra_kbs)
+    # `python3` from PATH survives interpreter upgrades; a versioned path does not
+    py = shutil.which("python3") or sys.executable
+    spec = {"command": py, "args": [server], **({"env": env} if env else {})}
+    if action == "print":
+        print(json.dumps({"mcpServers": {MCP_NAME: spec}}, ensure_ascii=False, indent=2))
+        return 0
+
+    if client == "claude":
+        targets = ["claude"]
+    elif client == "antigravity":
+        targets = ["antigravity"]
+    elif client == "all":
+        targets = ["claude", "antigravity"]
+    else:
+        targets = []
+        if shutil.which("claude"):
+            targets.append("claude")
+        if _antigravity_present():
+            targets.append("antigravity")
+        if not targets:
+            return _fail("neither `claude` nor Antigravity (`agy` / ~/.gemini/config) found — "
+                         "add the server by hand:\n"
+                         + json.dumps({"mcpServers": {MCP_NAME: spec}}, ensure_ascii=False, indent=2))
+
+    rcs = []
+    for t in targets:
+        if t == "claude":
+            rcs.append(_mcp_claude(action, py, server, env, spec))
+        else:
+            rcs.append(_mcp_antigravity(action, py, server, env, spec))
+    return 0 if all(rc == 0 for rc in rcs) else max(rcs)
 
 
 def _manifest(kb_root: Path, tier: Optional[str]) -> int:
@@ -584,8 +712,11 @@ def main() -> int:
     p_upg.add_argument("--dry-run", action="store_true", help="only list the KBs found")
     p_upg.add_argument("--tier", choices=TIERS, default=None)
 
-    p_mcp = sub.add_parser("mcp", help="KB search as an MCP server for Claude Code")
+    p_mcp = sub.add_parser("mcp", help="KB search as an MCP server (Claude Code / Antigravity)")
     p_mcp.add_argument("action", choices=["install", "uninstall", "status", "print"])
+    p_mcp.add_argument("--client", choices=["auto", "claude", "antigravity", "all"],
+                       default="auto",
+                       help="target MCP client (default: auto-detect installed clients)")
     p_mcp.add_argument("--kb", action="append", default=[],
                        help="a KB to search from every session, besides the ones under "
                             "the session folder (repeatable)")
@@ -648,7 +779,7 @@ def main() -> int:
     if args.command == "upgrade":
         return _upgrade(args.roots, tier, args.dry_run)
     if args.command == "mcp":
-        return _mcp(args.action, args.kb)
+        return _mcp(args.action, args.kb, args.client)
     return 2
 
 

@@ -7,7 +7,7 @@ ensure_env.py — изолированное окружение для скил�
                       $GOST_REPORT_HOME | $AGENTPIPE_HOME/gost-report |
                       ${XDG_DATA_HOME:-~/.local/share}/agentpipe/gost-report/venv
                       (Windows: %LOCALAPPDATA%\\agentpipe\\gost-report\\venv).
-                      Ключ — имя скилла, поэтому claude- и codex-таргеты делят venv.
+                      Ключ — имя скилла, поэтому все таргеты (claude/codex/antigravity) делят venv.
 
 Зачем это:
     Скилл нужен зависимостям (python-docx, latex2mathml), но ставить их
@@ -71,7 +71,7 @@ def req_files() -> list:
 def _skill_state_dir() -> Path:
     """Durable per-skill state root (venv), OUTSIDE the volatile code dir so
     re-install / update / multi-target install never wipe it. Keyed by skill
-    NAME, so every install target (~/.claude, ~/.codex, ...) converges on one
+    NAME, so every install target (~/.claude, ~/.codex, ~/.gemini/config, ...) converges on one
     dir. Precedence (highest first):
         $GOST_REPORT_HOME (verbatim leaf) → $AGENTPIPE_HOME/<name>
         → ${XDG_DATA_HOME:-~/.local/share}/agentpipe/<name>   (POSIX)

@@ -1,6 +1,6 @@
 ---
 name: doc2kb
-description: 'Converts a mixed corpus (PDF, DOCX, DOC, PPTX, XLSX, IPYNB, RTF, EPUB, MD, TXT, HTML, XML, subtitles, audio/video via speech-to-text) into a structured, LLM-optimized knowledge base — per-source Markdown + manifest.json + INDEX.md + AGENTS.md + a built-in BM25 search index (`query.sh`, citation-first) for a separate Claude / Codex session. USE WHEN the user asks to ingest, index, preprocess, search, or build a knowledge base from a folder of mixed documents or recordings; "feed files to Claude", "prepare a corpus", "make my documents searchable", "build a doc index", "RAG prep", "convert documents to markdown", "ingest lecture recordings". RU triggers: "обработай папку с документами", "сделай базу знаний из папки", "подготовь корпус для LLM", "найди в моих документах", "добавь записи лекций в базу". Output is for AI agents, not human reading. For single-file PDF use Anthropic''s `pdf` skill.'
+description: 'Converts a mixed corpus (PDF, DOCX, DOC, PPTX, XLSX, IPYNB, RTF, EPUB, MD, TXT, HTML, XML, subtitles, audio/video via speech-to-text) into a structured, LLM-optimized knowledge base — per-source Markdown + manifest.json + INDEX.md + AGENTS.md + built-in BM25 search (`query.sh`, citation-first) for Claude / Codex / Antigravity sessions. USE WHEN the user asks to ingest, index, preprocess, search, or build a knowledge base from a folder of mixed documents or recordings; "feed files to Claude", "prepare a corpus", "make my documents searchable", "build a doc index", "RAG prep", "convert documents to markdown", "ingest lecture recordings". RU triggers: "обработай папку с документами", "сделай базу знаний из папки", "подготовь корпус для LLM", "найди в моих документах", "добавь записи лекций в базу". Output is for AI agents, not human reading.'
 ---
 
 # doc2kb — Document Corpus → LLM Knowledge Base
@@ -16,7 +16,7 @@ description: 'Converts a mixed corpus (PDF, DOCX, DOC, PPTX, XLSX, IPYNB, RTF, E
 ## When to use
 
 Скилл триггерится, когда пользователь хочет:
-- превратить папку с документами в knowledge base для Claude / Codex / другого LLM-агента;
+- превратить папку с документами в knowledge base для Claude / Codex / Antigravity / другого LLM-агента;
 - подготовить смешанный корпус (PDF + DOCX + PPTX + MD + …) к ingestion во второй сессии;
 - получить per-source Markdown с manifest для последующего grep/read-навигатора;
 - "обработать папку", "сделать базу знаний", "построить корпус", "feed files to Claude".
@@ -35,7 +35,7 @@ description: 'Converts a mixed corpus (PDF, DOCX, DOC, PPTX, XLSX, IPYNB, RTF, E
 python3 <skill_dir>/scripts/ensure_env.py <target_script.py> [args ...]
 ```
 
-`<skill_dir>` is the folder containing `SKILL.md` — typically `~/.claude/skills/doc2kb/` or `~/.codex/skills/doc2kb/`. Never invoke extract scripts directly with system `python3` — they import `_common.py` from the venv site-packages.
+`<skill_dir>` is the folder containing `SKILL.md` — typically `~/.claude/skills/doc2kb/`, `~/.gemini/config/skills/doc2kb/`, or `~/.codex/skills/doc2kb/`. Never invoke extract scripts directly with system `python3` — they import `_common.py` from the venv site-packages.
 
 ### Phase 1: Bootstrap (один раз)
 
@@ -140,7 +140,7 @@ Exit codes: `0` — все файлы дошли до терминального
 
 **Разберите `needs_attention[]` после диспетчера — это файлы, требующие ВАШЕГО суждения (диспетчер их НЕ решает сам, только surface'ит):**
 - `reason: "needs_install"` — extractor вышел с кодом 2: `.doc` без системного конвертера, либо не установлен mineru tier (`ensure_env.py --tier mineru`). `install_hint` подскажет, что поставить. Это НЕ ошибка и НЕ corrupt — поставьте инструмент и **перезапустите `extract_corpus.py`** (идемпотентность доделает только этот файл).
-- `reason: "visual_transcription"` — `ok:true` PDF с warning'ом `mangled_visual_layout`: body извлечён, но позиционная математика рассыпана. Перечитайте исходный PDF через `Read` и перепишите body `docs/<id>-*.md` вручную (см. pitfalls #13), затем `extraction_method: claude-pagewise-manual@1`.
+- `reason: "visual_transcription"` — `ok:true` PDF с warning'ом `mangled_visual_layout`: body извлечён, но позиционная математика рассыпана. Перечитайте исходный PDF напрямую через инструмент чтения файлов (`Read` / `read_file`) и перепишите body `docs/<id>-*.md` вручную (см. pitfalls #13), затем `extraction_method: claude-pagewise-manual@1`.
 - `reason: "dropped_pictures_residual"` — `ok:true` PDF с остаточными `dropped_pictures`: поле `pages` (список номеров страниц, восстановленный из тела документа) подскажет, какие страницы догнать через mineru page-patch (`extract_pdf_mineru.py --pages … --patch-into …`) или ручную транскрипцию. **Автоматизация:** запустите `extract_corpus.py --patch-warnings` (или `dkb … --patch-warnings`) — он сам прогонит mineru page-patch по каждой такой PDF (нужен установленный `--tier mineru`; если не установлен — surface `tier_missing`, ничего молча не качает). `visual_transcription` не патчится авто (нет списка страниц — `--patch-into` требует `--pages`), только surface'ится.
 
 Файлы `visual_transcription`/`dropped_pictures_residual` помечены `extracted_but_flagged: true` — считаются в `extracted` И присутствуют в `needs_attention[]` (body уже на диске, но требует доводки). `unclassified_warnings[]` эхо-ит любые нераспознанные warning'и дословно — **ничего не глотается молча**. После разбора `needs_attention[]` переходите к Phase 5 (`build_manifest.py` подхватит `_logs/errors.json`).
@@ -205,12 +205,12 @@ python3 <skill_dir>/scripts/ensure_env.py extract_pdf_pymupdf4llm.py \
    не затрагиваются. Установка tier и детали page-patching — в
    `references/mineru.md` (секция «Optional heavy tier» ниже — краткий обзор).
 
-2. **Ручная транскрипция через Read tool (fallback).** Если mineru
+2. **Ручная транскрипция через визуальное чтение файла (fallback).** Если mineru
    tier не установлен или его VLM не справляется (специфичные
    нотации, рукописные диаграммы):
-   - Прочитайте исходный PDF напрямую через инструмент `Read` (Claude
-     умеет читать PDF — рендерит страницы и видит математику
-     визуально). Для уже извлечённых картинок в `assets/` Read тоже
+   - Прочитайте исходный PDF напрямую через инструмент чтения файлов
+     (`Read` / `read_file` — модель умеет читать PDF, рендерит страницы и видит
+     математику визуально). Для уже извлечённых картинок в `assets/` это тоже
      работает.
    - Перепишите body соответствующего `<kb_dir>/docs/<id>-*.md`
      вручную (или добавьте транскрипцию таблиц/формул из картинок
@@ -278,7 +278,7 @@ python3 <skill_dir>/scripts/ensure_env.py build_manifest.py <kb_dir>
 (recommended first step)» с командами `query.sh` и per-doc distinctive terms —
 иначе INDEX деградирует к навигации по заголовкам + grep. После этого
 `<kb_dir>` готов к ingestion во второй сессии: пользователь открывает
-Claude/Codex в `<kb_dir>` (или передаёт путь), Claude читает `AGENTS.md` →
+агента (Claude / Codex / Antigravity) в `<kb_dir>` (или передаёт путь), агент читает `AGENTS.md` →
 (`query.sh` для поиска) → `INDEX.md` → `docs/*.md` по необходимости. `INDEX.md` — единственный навигационный каталог (headings + warnings по каждому доку inline); `manifest.json` (машинный: sha256/extraction_method/токены в JSON) и `llms.txt` (llmstxt.org-каталог для внешних тулзов) дублируют ту же навигацию и нужны только для программного доступа / sha-верификации, а не для чтения агентом.
 
 ## Output format
@@ -393,7 +393,7 @@ What makes it agent-oriented:
 
 **Never stale.** Two things used to age: the searcher copied into each KB and the
 index. Now `_query.py` first looks for an installed doc2kb with a higher
-`ENGINE_REV` (`$DOC2KB_SKILL`, `~/.claude/skills/doc2kb`, `~/.codex/skills/doc2kb`)
+`ENGINE_REV` (`$DOC2KB_SKILL`, `~/.claude/skills/doc2kb`, `~/.gemini/config/skills/doc2kb`, `~/.codex/skills/doc2kb`, `~/.agents/skills/doc2kb`)
 and hands the call over, and the engine re-indexes before answering when the
 docs or the index format changed — it also refreshes the KB's bundled searcher
 and `AGENTS.md`. Upgrading the skill reaches every KB on its next query. A KB
@@ -435,12 +435,14 @@ heading + grep navigation. For a tiny corpus the heading catalog alone is fine.
 ### MCP server — KB search as a native tool (`kb_mcp.py`)
 
 An agent uses what is in its tool list. Registered as an MCP server, the same
-engine needs no `cd`, no shell quoting and no hint in CLAUDE.md:
+engine needs no `cd`, no shell quoting and no hint in `CLAUDE.md`/`AGENTS.md`:
 
 ```bash
-dkb mcp install                 # claude mcp add --scope user kb -- python3 <skill>/scripts/kb_mcp.py
-dkb mcp install --kb ~/notes-kb # + a KB that is searched from every session
-dkb mcp status | uninstall | print   # print = the JSON for another MCP client
+dkb mcp install                         # auto-detects Claude Code & Antigravity
+dkb mcp install --client antigravity    # Antigravity (~/.gemini/config/mcp_config.json)
+dkb mcp install --client claude         # Claude Code (user scope)
+dkb mcp install --kb ~/notes-kb         # + a KB that is searched from every session
+dkb mcp status | uninstall | print      # print = the JSON for any MCP client
 ```
 
 - `search(queries[], kb?, top_k?, detail?, doc?, all_terms?)` — every KB under
@@ -526,7 +528,7 @@ deterministically via `apply_overrides.py` (it never hand-edits `_scout.json`).
 | `dkb index <out> [--force]` | Phase 4.5 only — (re)build the BM25 search index (`_index.db` + `query.sh`) |
 | `dkb query [kb\|folder] "<q>" ["<q>" ...] [flags]` (alias `dkb q`) | search a KB, or every KB under a folder (default: the current directory) with the skill's `query_kb.py` — no venv; `--list` shows the KBs |
 | `dkb upgrade [folder ...] [--dry-run]` | re-index and re-catalog every KB under the folders with this doc2kb — the one-time step for KBs built before the searcher updated itself |
-| `dkb mcp install\|uninstall\|status\|print [--kb PATH]` | register `kb_mcp.py` with Claude Code (user scope) — KB search as a native tool |
+| `dkb mcp install\|uninstall\|status\|print [--client auto\|claude\|antigravity\|all] [--kb PATH]` | register `kb_mcp.py` with Claude Code and/or Antigravity — KB search as a native tool |
 | `dkb manifest <out>`      | Phase 5 only — (re)assemble manifest/INDEX/llms.txt/AGENTS.md |
 | `dkb install [--bin-dir D] [--force]` | install a `dkb` launcher on PATH (default `~/.local/bin`) |
 

@@ -7,7 +7,7 @@ ensure_env.py — изолированное окружение для скил�
                       $DOC2KB_HOME | $AGENTPIPE_HOME/doc2kb |
                       ${XDG_DATA_HOME:-~/.local/share}/agentpipe/doc2kb/venv
                       (Windows: %LOCALAPPDATA%\\agentpipe\\doc2kb\\venv).
-                      Ключ — имя скилла, поэтому claude- и codex-таргеты делят venv.
+                      Ключ — имя скилла, поэтому все таргеты (claude/codex/antigravity) делят venv.
 
 Зачем это:
     Скилл нужен зависимостям (pymupdf4llm, mammoth, python-pptx, ...), но
@@ -73,7 +73,7 @@ PTH_NAME = "doc2kb.pth"
 def _skill_state_dir() -> Path:
     """Durable per-skill state root (venv + sentinels), OUTSIDE the volatile
     code dir so re-install / update / multi-target install never wipe it.
-    Keyed by skill NAME, so every install target (~/.claude, ~/.codex, ...)
+    Keyed by skill NAME, so every install target (~/.claude, ~/.codex, ~/.gemini/config, ...)
     converges on one dir. Precedence (highest first):
         $DOC2KB_HOME (verbatim leaf) → $AGENTPIPE_HOME/<name>
         → ${XDG_DATA_HOME:-~/.local/share}/agentpipe/<name>   (POSIX)

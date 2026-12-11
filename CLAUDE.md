@@ -1,15 +1,16 @@
 # agentpipe
 
-Gated pipeline orchestration for Claude Code and Codex CLI: specialist agents, slash commands, and skills.
+Gated pipeline orchestration for Claude Code, Codex CLI, and Antigravity: specialist agents, slash commands, and skills.
 9 agents, 17 commands, 3 skills (`gost-report`, `doc2kb`, `ultrasearch`), 19 research docs. Multi-target installer:
-default puts everything in `~/.claude/`; `--target codex` puts skills in `~/.codex/skills/`
-and skips agents/commands (Codex format differences).
+default puts everything in `~/.claude/`; `--target antigravity` puts skills in `~/.gemini/config/skills/` and hooks in `~/.gemini/config/hooks.json`; `--target codex` puts skills in `~/.codex/skills/`
+and skips agents/commands.
 The only build step is packaging skills into release zips — no runtime, no tests, no dependencies.
 
 ## Commands
 
 ```
 bash install.sh                       # install for Claude Code (default)
+bash install.sh --target antigravity  # install for Antigravity (skills + hooks + launchers)
 bash install.sh --target codex        # install for Codex CLI (skills only)
 bash install.sh --dry                 # preview what would change (works with --target too)
 bash install.sh --diff                # show repo vs installed differences

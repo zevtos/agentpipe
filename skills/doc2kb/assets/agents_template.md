@@ -16,7 +16,7 @@ sources: doc-007 = VirtualBox.pdf; doc-009 = Lab-1.docx
 ```
 
 One call is usually the whole lookup. When you need the text around a hit,
-`Read` that file at those lines — no second search to find the place.
+read that file at those lines (`Read` / `read_file`) — no second search to find the place.
 
 ```bash
 ./query.sh "NAT guest address gateway" "адрес гостя в режиме NAT"   # several queries, one call
@@ -40,7 +40,7 @@ How to ask:
 - `not in this KB: <word>` means that word occurs nowhere — try a synonym
   before concluding the topic is absent.
 
-Use `Grep` on `docs/` instead when you need **every occurrence** of an exact
+Use grep (`Grep` / text search) on `docs/` instead when you need **every occurrence** of an exact
 string, or a regular expression. Use `INDEX.md` to see which documents exist.
 If your session has the doc2kb MCP tool `search` (server `kb`), it is this same
 engine across every KB under the working directory.
@@ -111,7 +111,7 @@ already names the container and the object inside it
   cases the body is unreliable for any formula-related claim — fall back
   to the original source file (`source` field in frontmatter).
 - A warning starting with `manual transcription` or
-  `extraction_method: claude-pagewise-manual@1` means a human (or Claude
+  `extraction_method: claude-pagewise-manual@1` means a human (or an agent
   in a prior session) re-extracted the file by reading the source PDF
   visually. Trust the body, but spot-check critical numbers against the
   source.

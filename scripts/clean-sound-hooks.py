@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 agentpipe: strip every sound-hook entry (Stop and Notification) from a Claude
-Code settings.json or Codex hooks.json. Used by `install.sh --clean-sound-hooks`
-to undo earlier `--with-sound-hooks` / `--with-notification-sound` merges
-without touching unrelated hooks (gost-validation, user customs).
+Code settings.json, Codex hooks.json, or Antigravity hooks.json. Used by
+`install.sh --clean-sound-hooks` to undo earlier `--with-sound-hooks` /
+`--with-notification-sound` merges without touching unrelated hooks
+(gost-validation, user customs).
 
 Usage:
     python3 scripts/clean-sound-hooks.py <settings-path>
@@ -73,6 +74,47 @@ def _filter_event_list(entries: list) -> tuple[list, int]:
     return out, removed
 
 
+def _filter_antigravity_flat_list(entries: list) -> tuple[list, int]:
+    """Filter flat Antigravity hook handler objects (e.g. Stop: [{type, command}])."""
+    kept = [
+        h for h in entries
+        if not (isinstance(h, dict) and _is_sound_command(h.get("command", "")))
+    ]
+    return kept, len(entries) - len(kept)
+
+
+def _clean_antigravity_hooks(data: dict) -> int:
+    """Clean top-level named hooks in Antigravity hooks.json format:
+    {"<hook-name>": {"Stop": [{"type": "command", "command": "..."}]}}.
+    Returns total removed handler count."""
+    removed_total = 0
+    for name in list(data.keys()):
+        if name == "hooks":
+            continue
+        spec = data.get(name)
+        if not isinstance(spec, dict):
+            continue
+        spec_changed = False
+        for event in ("Stop", "Notification"):
+            entries = spec.get(event)
+            if not isinstance(entries, list):
+                continue
+            filtered, removed = _filter_antigravity_flat_list(entries)
+            if removed > 0:
+                removed_total += removed
+                spec_changed = True
+                if filtered:
+                    spec[event] = filtered
+                else:
+                    del spec[event]
+        if spec_changed:
+            # Drop the named hook wrapper if no event lists remain (ignore metadata like `enabled`).
+            has_events = any(isinstance(v, list) and len(v) > 0 for v in spec.values())
+            if not has_events:
+                del data[name]
+    return removed_total
+
+
 def main(argv: list) -> int:
     if len(argv) != 2:
         print("usage: clean-sound-hooks.py <settings-path>", file=sys.stderr)
@@ -104,25 +146,24 @@ def main(argv: list) -> int:
         print(0)
         return 0
 
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        print(0)
-        return 0
-
     total_removed = 0
-    for event in ("Stop", "Notification"):
-        entries = hooks.get(event)
-        if not isinstance(entries, list):
-            continue
-        filtered, removed = _filter_event_list(entries)
-        total_removed += removed
-        if filtered:
-            hooks[event] = filtered
-        else:
-            del hooks[event]
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict):
+        for event in ("Stop", "Notification"):
+            entries = hooks.get(event)
+            if not isinstance(entries, list):
+                continue
+            filtered, removed = _filter_event_list(entries)
+            total_removed += removed
+            if filtered:
+                hooks[event] = filtered
+            else:
+                del hooks[event]
 
-    if not hooks:
-        del data["hooks"]
+        if not hooks:
+            del data["hooks"]
+
+    total_removed += _clean_antigravity_hooks(data)
 
     if total_removed > 0:
         # Atomic rewrite

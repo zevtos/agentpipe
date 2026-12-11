@@ -73,10 +73,12 @@ us "SSVEP-based BCIs neural prosthetics" \
 ```
 
 Fallback if `us` isn't on PATH (installer skipped it on a name conflict, or manual
-install):
+install; `<skill_dir>` is the folder containing this `SKILL.md`, e.g.
+`~/.claude/skills/ultrasearch`, `~/.gemini/config/skills/ultrasearch`, or
+`~/.codex/skills/ultrasearch`):
 
 ```bash
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py ultrasearch.py \
+python3 <skill_dir>/scripts/ensure_env.py ultrasearch.py \
     "SSVEP-based BCIs neural prosthetics" --max-papers 30 --out /tmp/ssvep-review.md
 ```
 
@@ -161,7 +163,7 @@ us "literature review on SSVEP BCI" --profile=auto --max-papers 30
 
 # docs profile with explicit root URLs — uses the orchestrate.py entry, so call it
 # through ensure_env.py directly (us maps to ultrasearch.py only)
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py orchestrate.py \
+python3 <skill_dir>/scripts/ensure_env.py orchestrate.py \
     "API reference" --profile=docs \
     --max-items 50 --top-k 20 --out /tmp/docs.md
 # Requires: ensure_env.py runs ensure_crawl4ai() to lazy-install Playwright
@@ -231,7 +233,7 @@ discover (async, 6 sources concurrent)
 
 ## Persistent corpus
 
-The corpus lives in a **global state dir outside the installed code** (ADR-008), keyed by skill name so every install target (`~/.claude`, `~/.codex`) shares one. Reinstall / update / multi-target install **never** touch it. Resolve the path:
+The corpus lives in a **global state dir outside the installed code** (ADR-008), keyed by skill name so every install target (`~/.claude`, `~/.codex`, `~/.gemini/config`) shares one. Reinstall / update / multi-target install **never** touch it. Resolve the path:
 
 ```bash
 DB="${ULTRASEARCH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agentpipe/ultrasearch}/data/corpus.db"

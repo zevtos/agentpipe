@@ -15,10 +15,11 @@ server, the same engine (`query_kb.py`) becomes a native tool:
 and the server's `instructions` tell the agent, at session start, which KBs sit
 under its working directory — so it searches them without being told to.
 
-Register it once (Claude Code, user scope):
+Register it once (Claude Code and/or Antigravity, user scope):
 
-    dkb mcp install
-    # = claude mcp add --scope user kb -- python3 <skill>/scripts/kb_mcp.py
+    dkb mcp install                         # auto-detects installed clients
+    dkb mcp install --client antigravity    # Antigravity (~/.gemini/config/mcp_config.json)
+    dkb mcp install --client claude         # Claude Code (user scope)
 
 Environment:
     DOC2KB_ROOT   folder to look for KBs in (default: the directory the client
@@ -57,8 +58,8 @@ DISCOVERY_TTL = 60.0
 SEARCH_DESCRIPTION = (
     "Search doc2kb knowledge bases (folders of documents converted to Markdown: lecture "
     "slides, books, manuals, lab assignments, notes, transcripts) and get the best passages "
-    "IN FULL, each headed by `docs/file.md:first-last` — pass that file and line range to "
-    "Read when you need the text around it. Use this before grep or reading whole documents: "
+    "IN FULL, each headed by `docs/file.md:first-last` — open that file and line range with "
+    "your file-reading tool when you need the text around it. Use this before grep or reading whole documents: "
     "it ranks by relevance, matches Russian and English word forms, and finds exact tokens "
     "(10.0.2.15, --mac-address, setBlocked) as typed.\n"
     "Send several short keyword queries in ONE call — different wordings, the terms the "
@@ -138,6 +139,31 @@ def _root() -> Path:
     return Path(os.environ.get("DOC2KB_ROOT") or os.getcwd()).expanduser().resolve()
 
 
+def _is_broad_implicit_root(root: Path) -> bool:
+    """True when no DOC2KB_ROOT was set and the process cwd is a global dir
+    ($HOME, filesystem root, or ~/.gemini/config) rather than a project folder.
+    Global MCP hosts (like Antigravity) often spawn servers from $HOME or
+    ~/.gemini/config; scanning all of $HOME on initialize wastes time and pulls
+    unrelated KBs from across the disk."""
+    if os.environ.get("DOC2KB_ROOT"):
+        return False
+    if root.parent == root:  # filesystem root ("/" or "C:\\")
+        return True
+    try:
+        home = Path.home().resolve()
+    except Exception:
+        return False
+    if root == home:
+        return True
+    gemini_cfg = Path(os.environ.get("GEMINI_CONFIG_DIR") or (home / ".gemini" / "config")).expanduser()
+    try:
+        if root == gemini_cfg.resolve():
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _extra_kbs() -> list[Path]:
     out = []
     for raw in (os.environ.get("DOC2KB_KBS") or "").split(os.pathsep):
@@ -151,6 +177,8 @@ _cache: dict[str, tuple[float, list[Path]]] = {}
 
 
 def _kbs_under(root: Path) -> list[Path]:
+    if _is_broad_implicit_root(root):
+        return []
     hit = _cache.get(str(root))
     if hit and time.monotonic() - hit[0] < DISCOVERY_TTL:
         return hit[1]
@@ -204,7 +232,7 @@ def instructions() -> str:
     lines.append(
         "For a fact, a definition or a how-to from these documents call the `search` tool "
         "first, before grep or reading files: one call takes several keyword queries and "
-        "returns the best passages in full with `file:first-last` refs for Read.")
+        "returns the best passages in full with `file:first-last` line refs.")
     return "\n".join(lines)
 
 

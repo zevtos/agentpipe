@@ -4,10 +4,12 @@
   L1: Report.save() импортирует validate_docx() и raise'ит GostValidationError
       на failures — модель видит traceback и сама исправляет, без какой-либо
       инструкции про валидацию в SKILL.md.
-  L2: Stop-hook вызывает `python3 validate.py --hook`. Hook сканирует cwd на
-      sentinel-файлы (.gost-meta.json), валидирует соответствующие .docx,
-      возвращает {"decision": "block", "reason": "..."} JSON если есть
-      нарушения. Hook никогда не валит Stop pipeline — на любой ошибке exit 0.
+  L2: Stop-hook вызывает `python3 validate.py --hook`. Hook читает stdin JSON
+      (Claude Code или Antigravity), определяет cwd и формат клиента, сканирует
+      на sentinel-файлы (.gost-meta.json), валидирует соответствующие .docx и
+      возвращает JSON: {"decision": "block", "reason": "..."} для Claude Code
+      или {"decision": "continue", "reason": "..."} для Antigravity. Hook
+      никогда не валит Stop pipeline — на любой ошибке exit 0.
 
 Sentinel format: <docx_path>.gost-meta.json — пишется Report.save() рядом с
 docx, нужен чтобы L2-хук срабатывал ТОЛЬКО на gost-report-генерации, а не
@@ -112,7 +114,7 @@ HOOK_SCAN_SKIP_DIRS = frozenset({
 })
 # Маркеры корня проекта (тот же набор, что у gost_report.paths()). Хук
 # сканирует только если cwd или предок (но не сам $HOME) — это корень проекта.
-HOOK_ROOT_MARKERS = (".git", "Makefile", "pyproject.toml", ".gost-report", ".claude")
+HOOK_ROOT_MARKERS = (".git", "Makefile", "pyproject.toml", ".gost-report", ".agents", ".claude")
 
 TIER_FAIL = "a"
 TIER_WARN = "b"
@@ -858,7 +860,7 @@ def format_error(docx_path: Path, violations: List[Violation]) -> str:
 def _under_project_root(cwd: Path) -> bool:
     """True, если cwd или один из предков (но НЕ сам $HOME) содержит маркер
     корня проекта. Гейт нужен, чтобы хук не сканировал $HOME / `/` / случайные
-    каталоги: в $HOME всегда есть ~/.claude, поэтому его исключаем явно."""
+    каталоги: в $HOME всегда есть ~/.claude и ~/.agents, поэтому его исключаем."""
     try:
         home = Path.home()
     except Exception:
@@ -904,35 +906,139 @@ def _scan_sentinels(cwd: Path, max_depth: int = HOOK_GLOB_MAX_DEPTH) -> List[Pat
     return out
 
 
-def _hook_main(cwd: Path, argv: Optional[List[str]] = None) -> int:
-    """Stop-хук: сканирует cwd на sentinel'ы, валидирует docx, печатает
-    decision-block JSON если есть FAIL'ы. Hook всегда exit 0 — лучше тихо
-    промолчать, чем уронить Stop-pipeline.
+_ANTIGRAVITY_KEYS = (
+    "hookEventName", "conversationId", "workspacePaths",
+    "terminationReason", "continuationActive", "executionNum",
+)
 
-    Порядок гейтов важен: дешёвые stdlib-проверки (project root, sentinel-скан)
-    идут ПЕРВЫМИ; python-docx импортируется — и re-exec в venv происходит —
-    только когда sentinel'ы реально найдены. No-op путь хука платит ~10ms
-    вместо ~45ms, а re-exec не случается в проектах без отчётов вовсе."""
-    if not _under_project_root(cwd):
-        return 0
+
+def _read_hook_stdin() -> dict:
+    """Прочитать JSON-пейлоад хука из stdin, если stdin не tty и не пуст.
+    Никогда не бросает исключений — битый/пустой stdin трактуется как {}."""
     try:
-        sentinels = _scan_sentinels(cwd)
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        raw = sys.stdin.read()
+        if not raw or not raw.strip():
+            return {}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
     except Exception:
-        return 0
+        return {}
+
+
+def _detect_hook_format(payload: dict, requested: str = "auto") -> str:
+    if requested in ("claude", "antigravity"):
+        return requested
+    if any(k in payload for k in _ANTIGRAVITY_KEYS):
+        return "antigravity"
+    return "claude"
+
+
+def _resolve_hook_dirs(payload: dict, fallback_cwd: Path,
+                       explicit_cwds: Optional[List[str]] = None) -> List[Path]:
+    """Определить рабочие каталоги для сканирования sentinel'ов.
+
+    В Claude Code процесс хука обычно запускается в cwd проекта (и cwd может
+    дублироваться в stdin). В Antigravity процесс хука запускается в каталоге
+    с hooks.json (~/.gemini/config/), а реальный cwd проекта и workspacePaths
+    приходят в stdin JSON."""
+    candidates: List[Path] = []
+    if explicit_cwds:
+        for raw in explicit_cwds:
+            if raw:
+                candidates.append(Path(raw).expanduser())
+    else:
+        raw_cwd = payload.get("cwd")
+        if isinstance(raw_cwd, str) and raw_cwd.strip():
+            candidates.append(Path(raw_cwd).expanduser())
+        ws = payload.get("workspacePaths")
+        if isinstance(ws, list):
+            for item in ws:
+                if isinstance(item, str) and item.strip():
+                    candidates.append(Path(item).expanduser())
+        if not candidates:
+            candidates.append(fallback_cwd)
+
+    out: List[Path] = []
+    seen = set()
+    for p in candidates:
+        try:
+            resolved = p.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_dir():
+            continue
+        seen.add(resolved)
+        out.append(resolved)
+    return out
+
+
+def _hook_noop(hook_format: str) -> int:
+    if hook_format == "antigravity":
+        print("{}")
+    return 0
+
+
+def _hook_main(cwd: Path, argv: Optional[List[str]] = None,
+               hook_format: str = "auto",
+               explicit_cwds: Optional[List[str]] = None) -> int:
+    """Stop-хук: сканирует проектный cwd на sentinel'ы, валидирует docx,
+    печатает JSON-ответ в формате клиента (Claude Code: decision=block;
+    Antigravity: decision=continue, {} на no-op). Hook всегда exit 0 — лучше
+    тихо промолчать, чем уронить Stop-pipeline.
+
+    Порядок гейтов важен: дешёвые stdlib-проверки (payload, project root,
+    sentinel-скан) идут ПЕРВЫМИ; python-docx импортируется — и re-exec в venv
+    происходит — только когда sentinel'ы реально найдены. При re-exec stdin уже
+    прочитан, поэтому разрешённые --hook-format и --hook-cwd передаются в argv."""
+    # Если --hook-cwd уже передан (после re-exec в venv), stdin повторно не читаем.
+    payload = {} if explicit_cwds else _read_hook_stdin()
+    fmt = _detect_hook_format(payload, hook_format)
+
+    # Не перехватываем отмену пользователем / ошибки / исчерпание лимитов.
+    term = payload.get("terminationReason")
+    if isinstance(term, str) and term and term != "NO_TOOL_CALL":
+        return _hook_noop(fmt)
+
+    # Защита от бесконечного цикла: Stop-хук уже продлил этот ход однажды.
+    if payload.get("continuationActive") or payload.get("stop_hook_active"):
+        return _hook_noop(fmt)
+
+    scan_dirs = [d for d in _resolve_hook_dirs(payload, cwd, explicit_cwds)
+                 if _under_project_root(d)]
+    if not scan_dirs:
+        return _hook_noop(fmt)
+
+    sentinels: List[Path] = []
+    seen_sentinels = set()
+    for scan_dir in scan_dirs:
+        try:
+            for s in _scan_sentinels(scan_dir):
+                key = str(s)
+                if key not in seen_sentinels:
+                    seen_sentinels.add(key)
+                    sentinels.append(s)
+        except Exception:
+            continue
 
     if not sentinels:
-        return 0
+        return _hook_noop(fmt)
 
     if not _load_docx():
         # execv не возвращается, если venv найден; иначе тихо молчим (exit 0).
-        _maybe_reexec_in_venv(list(argv) if argv is not None else ["--hook"])
-        return 0
+        # Передаём уже прочитанные формат и каталоги, т.к. stdin уже исчерпан.
+        reexec_argv = ["--hook", "--hook-format", fmt]
+        for d in scan_dirs:
+            reexec_argv.extend(["--hook-cwd", str(d)])
+        _maybe_reexec_in_venv(reexec_argv)
+        return _hook_noop(fmt)
 
     by_doc: dict = {}
     for sentinel in sentinels:
         try:
-            payload = json.loads(sentinel.read_text(encoding="utf-8"))
-            docx_str = payload.get("docx") or ""
+            sentinel_data = json.loads(sentinel.read_text(encoding="utf-8"))
+            docx_str = sentinel_data.get("docx") or ""
             docx = Path(docx_str)
             if not docx.is_absolute():
                 docx = sentinel.parent / Path(docx_str).name
@@ -947,11 +1053,12 @@ def _hook_main(cwd: Path, argv: Optional[List[str]] = None) -> int:
             continue
 
     if not by_doc:
-        return 0
+        return _hook_noop(fmt)
 
     parts = [format_error(d, vs) for d, vs in by_doc.items()]
     reason = "\n\n".join(parts)
-    print(json.dumps({"decision": "block", "reason": reason},
+    decision = "continue" if fmt == "antigravity" else "block"
+    print(json.dumps({"decision": decision, "reason": reason},
                      ensure_ascii=False))
     return 0
 
@@ -988,7 +1095,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--hook", action="store_true",
-                        help="Stop-hook: сканирует cwd, JSON decision-block")
+                        help="Stop-hook: сканирует cwd, JSON decision (Claude / Antigravity)")
+    parser.add_argument("--hook-format", choices=("auto", "claude", "antigravity"),
+                        default="auto",
+                        help="формат вывода для --hook (default: auto по stdin)")
+    parser.add_argument("--hook-cwd", action="append", default=[],
+                        help=argparse.SUPPRESS)
     parser.add_argument("--check", metavar="PATH",
                         help="ручная проверка одного .docx")
     parser.add_argument("--profile", metavar="STYLE",
@@ -1000,7 +1112,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.hook:
             # re-exec отложен внутрь _hook_main — случается только при
             # найденных sentinel'ах, не на каждом Stop.
-            return _hook_main(Path.cwd(), parsed_argv)
+            return _hook_main(
+                Path.cwd(), parsed_argv,
+                hook_format=args.hook_format,
+                explicit_cwds=args.hook_cwd or None,
+            )
         if args.check:
             if not _load_docx():
                 _maybe_reexec_in_venv(parsed_argv)
@@ -1009,7 +1125,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     except Exception:
         if args.hook:
-            return 0
+            return _hook_noop(args.hook_format)
         import traceback
         traceback.print_exc()
         return 2
