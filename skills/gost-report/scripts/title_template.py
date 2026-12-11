@@ -159,8 +159,8 @@ def render_blocks(report, blocks: Sequence[Dict[str, Any]]) -> None:
     if bottom:
         table = report.add_bottom_block(bottom)
         if tag is not None and table is not None:
-            for row, t in zip(table.rows, bottom_tpl):
-                tag(row.cells[0].paragraphs[0], t)
+            for p, t in zip(table.rows[0].cells[0].paragraphs, bottom_tpl):
+                tag(p, t)
 
 
 def _blank(report, spacing) -> None:

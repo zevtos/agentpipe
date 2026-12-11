@@ -241,6 +241,63 @@ def test_ignore_global_config():
             os.environ["GOST_REPORT_CONFIG"] = old
 
 
+def test_title_bottom_block_word15_safe():
+    """Регрессия: в Word 15 (compatibilityMode=15, вкл. при typography=True)
+    нижнее поле титула ИТМО 10 мм было меньше дефолтного footer_distance 12,7 мм
+    + пустого 14pt Footer, и двухстрочная плавающая таблица город/год рвалась:
+    «Санкт-Петербург» оставался на стр. 1, «2026» уезжал на стр. 2."""
+    r = G.Report(
+        G.TitleConfig(work_type="Лабораторная работа", work_number="№3",
+                      discipline="Визуализация данных", topic="Тема",
+                      student_group="P3424", student_name="Иванов И.И.",
+                      teacher_name="Петрова А.А.", year="2026"),
+        profile=G.ITMO_PROFILE, typography=True, project_root=_TMP,
+    )
+    r.toc()
+    r.h1("Введение")
+    r.text("Текст.")
+    z = zipfile.ZipFile(r.save(_TMP / "itmo-word15-title.docx"))
+    doc = _xml(z, "word/document.xml")
+    settings = _xml(z, "word/settings.xml")
+    assert 'w:name="compatibilityMode"' in settings and 'w:val="15"' in settings
+
+    # 1. На титуле footer/header distance ужат ниже 10 мм поля; на основном
+    # тексте (поле 20 мм) add_section() не унаследовал сжатое значение.
+    margins = re.findall(r'<w:pgMar [^>]*>', doc)
+    assert len(margins) == 2, margins
+    def _attr(tag, name):
+        m = re.search(rf'w:{name}="(\d+)"', tag)
+        assert m, (name, tag)
+        return int(m.group(1))
+    assert _attr(margins[0], "bottom") == 567
+    assert _attr(margins[0], "footer") < _attr(margins[0], "bottom") - 200, margins[0]
+    assert _attr(margins[0], "header") < _attr(margins[0], "top") - 200, margins[0]
+    assert _attr(margins[1], "bottom") == 1134
+    assert _attr(margins[1], "footer") == 720, margins[1]
+
+    # 2. Пустой first_page_footer сжат до 1 пт, чтобы не поднимать границу поля.
+    first_footers = [n for n in z.namelist() if n.startswith("word/footer")
+                     and "PAGE" not in _xml(z, n)]
+    assert len(first_footers) == 1, first_footers
+    ff = _xml(z, first_footers[0])
+    assert '<w:sz w:val="2"/>' in ff and '<w:szCs w:val="2"/>' in ff, ff
+
+    # 3. Плавающий блок город/год — одна неделимая строка (cantSplit) с валидным
+    # порядком узлов w:tblPr по ECMA-376 §17.4.60.
+    tbl_m = re.search(r'<w:tbl>.*?</w:tbl>', doc, re.S)
+    assert tbl_m, "missing title bottom floating table"
+    tbl = tbl_m.group(0)
+    assert tbl.count("<w:tr>") == 1, "bottom block must be a single row"
+    assert "<w:cantSplit/>" in tbl
+    assert "Санкт-Петербург" in tbl and "2026" in tbl
+    assert "<w:keepNext/>" in tbl
+    tblpr = re.search(r'<w:tblPr>.*?</w:tblPr>', tbl, re.S).group(0)
+    order = [tblpr.index(tok) for tok in (
+        "<w:tblpPr", "<w:tblOverlap", "<w:tblW", "<w:tblBorders", "<w:tblLayout"
+    )]
+    assert order == sorted(order), f"invalid CT_TblPr order: {tblpr}"
+
+
 def main() -> int:
     # Изоляция от личного ~/.config/gost-report/config разработчика.
     os.environ["GOST_REPORT_CONFIG"] = str(_TMP / "absent.env")
@@ -257,6 +314,8 @@ def main() -> int:
           test_h1_page_break_before)
     check("env: IGNORE_GLOBAL_CONFIG blocks owner's global config",
           test_ignore_global_config)
+    check("title bottom block: Word 15 safe (single cantSplit row, footer fits margin)",
+          test_title_bottom_block_word15_safe)
 
     total = _PASSED + len(_FAILURES)
     if _FAILURES:
