@@ -909,6 +909,7 @@ def _scan_sentinels(cwd: Path, max_depth: int = HOOK_GLOB_MAX_DEPTH) -> List[Pat
 _ANTIGRAVITY_KEYS = (
     "hookEventName", "conversationId", "workspacePaths",
     "terminationReason", "continuationActive", "executionNum",
+    "fullyIdle",
 )
 
 
@@ -996,71 +997,78 @@ def _hook_main(cwd: Path, argv: Optional[List[str]] = None,
     payload = {} if explicit_cwds else _read_hook_stdin()
     fmt = _detect_hook_format(payload, hook_format)
 
-    # Не перехватываем отмену пользователем / ошибки / исчерпание лимитов.
-    term = payload.get("terminationReason")
-    if isinstance(term, str) and term and term != "NO_TOOL_CALL":
-        return _hook_noop(fmt)
+    try:
+        # Не вмешиваемся, пока у Antigravity ещё выполняются фоновые задачи.
+        if payload.get("fullyIdle") is False:
+            return _hook_noop(fmt)
 
-    # Защита от бесконечного цикла: Stop-хук уже продлил этот ход однажды.
-    if payload.get("continuationActive") or payload.get("stop_hook_active"):
-        return _hook_noop(fmt)
+        # Не перехватываем отмену пользователем / ошибки / исчерпание лимитов.
+        term = payload.get("terminationReason")
+        if isinstance(term, str) and term and term != "NO_TOOL_CALL":
+            return _hook_noop(fmt)
 
-    scan_dirs = [d for d in _resolve_hook_dirs(payload, cwd, explicit_cwds)
-                 if _under_project_root(d)]
-    if not scan_dirs:
-        return _hook_noop(fmt)
+        # Защита от бесконечного цикла: Stop-хук уже продлил этот ход однажды.
+        if payload.get("continuationActive") or payload.get("stop_hook_active"):
+            return _hook_noop(fmt)
 
-    sentinels: List[Path] = []
-    seen_sentinels = set()
-    for scan_dir in scan_dirs:
-        try:
-            for s in _scan_sentinels(scan_dir):
-                key = str(s)
-                if key not in seen_sentinels:
-                    seen_sentinels.add(key)
-                    sentinels.append(s)
-        except Exception:
-            continue
+        scan_dirs = [d for d in _resolve_hook_dirs(payload, cwd, explicit_cwds)
+                     if _under_project_root(d)]
+        if not scan_dirs:
+            return _hook_noop(fmt)
 
-    if not sentinels:
-        return _hook_noop(fmt)
-
-    if not _load_docx():
-        # execv не возвращается, если venv найден; иначе тихо молчим (exit 0).
-        # Передаём уже прочитанные формат и каталоги, т.к. stdin уже исчерпан.
-        reexec_argv = ["--hook", "--hook-format", fmt]
-        for d in scan_dirs:
-            reexec_argv.extend(["--hook-cwd", str(d)])
-        _maybe_reexec_in_venv(reexec_argv)
-        return _hook_noop(fmt)
-
-    by_doc: dict = {}
-    for sentinel in sentinels:
-        try:
-            sentinel_data = json.loads(sentinel.read_text(encoding="utf-8"))
-            docx_str = sentinel_data.get("docx") or ""
-            docx = Path(docx_str)
-            if not docx.is_absolute():
-                docx = sentinel.parent / Path(docx_str).name
-            if not docx.exists():
-                # Sentinel остался от удалённого .docx — игнорируем.
+        sentinels: List[Path] = []
+        seen_sentinels = set()
+        for scan_dir in scan_dirs:
+            try:
+                for s in _scan_sentinels(scan_dir):
+                    key = str(s)
+                    if key not in seen_sentinels:
+                        seen_sentinels.add(key)
+                        sentinels.append(s)
+            except Exception:
                 continue
-            violations = validate_docx(docx)
-            fails = [v for v in violations if v.tier == TIER_FAIL]
-            if fails:
-                by_doc[docx] = fails
-        except Exception:
-            continue
 
-    if not by_doc:
+        if not sentinels:
+            return _hook_noop(fmt)
+
+        if not _load_docx():
+            # execv не возвращается, если venv найден; иначе тихо молчим (exit 0).
+            # Передаём уже прочитанные формат и каталоги, т.к. stdin уже исчерпан.
+            reexec_argv = ["--hook", "--hook-format", fmt]
+            for d in scan_dirs:
+                reexec_argv.extend(["--hook-cwd", str(d)])
+            _maybe_reexec_in_venv(reexec_argv)
+            return _hook_noop(fmt)
+
+        by_doc: dict = {}
+        for sentinel in sentinels:
+            try:
+                sentinel_data = json.loads(sentinel.read_text(encoding="utf-8"))
+                docx_str = sentinel_data.get("docx") or ""
+                docx = Path(docx_str)
+                if not docx.is_absolute():
+                    docx = sentinel.parent / Path(docx_str).name
+                if not docx.exists():
+                    # Sentinel остался от удалённого .docx — игнорируем.
+                    continue
+                violations = validate_docx(docx)
+                fails = [v for v in violations if v.tier == TIER_FAIL]
+                if fails:
+                    by_doc[docx] = fails
+            except Exception:
+                continue
+
+        if not by_doc:
+            return _hook_noop(fmt)
+
+        parts = [format_error(d, vs) for d, vs in by_doc.items()]
+        reason = "\n\n".join(parts)
+        decision = "continue" if fmt == "antigravity" else "block"
+        print(json.dumps({"decision": decision, "reason": reason},
+                         ensure_ascii=False))
+        return 0
+    except Exception:
         return _hook_noop(fmt)
-
-    parts = [format_error(d, vs) for d, vs in by_doc.items()]
-    reason = "\n\n".join(parts)
-    decision = "continue" if fmt == "antigravity" else "block"
-    print(json.dumps({"decision": decision, "reason": reason},
-                     ensure_ascii=False))
-    return 0
 
 
 def _profile_style(spec: str) -> dict:

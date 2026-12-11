@@ -27,10 +27,12 @@ Checks:
     F  installer supply-chain pinning (FAIL) — no `@latest` or moving git ref
        (raw.githubusercontent.com/<repo>/(main|master)/) anywhere in install.sh /
        install.ps1; every external install must pin an exact version / commit SHA
+    G  update.ps1 parity — update.ps1 `-Target` ValidateSet == install.ps1 (FAIL)
+       and forwarded flag set == install.ps1 (WARN)
 
 Exit codes (identical contract to validate-skills.py):
-    0  every check passed (Check E warnings do not change this)
-    1  at least one consistency check (A-D) failed — drift detected
+    0  every check passed (Check E/G warnings do not change this)
+    1  at least one consistency check (A-D, F, or G ValidateSet) failed — drift detected
     2  the validator could not run a check (malformed/unreadable required input)
 """
 from __future__ import annotations
@@ -222,8 +224,8 @@ def sh_flags() -> set[str]:
     return set(arm.findall(block.group(1)))
 
 
-def ps_flags() -> set[str]:
-    text = (ROOT / "install.ps1").read_text(encoding="utf-8")
+def ps_flags(filename: str = "install.ps1") -> set[str]:
+    text = (ROOT / filename).read_text(encoding="utf-8")
     block = re.search(r"param\((.*?)\n\)", text, re.DOTALL)
     if not block:
         return set()
@@ -233,6 +235,18 @@ def ps_flags() -> set[str]:
         kebab = re.sub(r"(?<!^)(?=[A-Z])", "-", n).lower()
         flags.add(PS_FLAG_ALIASES.get(kebab, kebab))
     return flags
+
+
+def ps_target_set(filename: str) -> set[str]:
+    text = (ROOT / filename).read_text(encoding="utf-8")
+    m = re.search(
+        r"\[ValidateSet\(([^)]+)\)\]\s*\[string\]\$Target\b",
+        text,
+        re.DOTALL,
+    )
+    if not m:
+        return set()
+    return set(re.findall(r'"([^"]+)"', m.group(1)))
 
 
 # --- Check F: installer supply-chain pinning (FAIL) ----------------------------
@@ -260,8 +274,8 @@ def check_installer_pinning(fails: list[str]) -> None:
                 )
 
 
-def check_installer_parity(warns: list[str]) -> None:
-    sh, ps = sh_flags(), ps_flags()
+def check_installer_parity(fails: list[str], warns: list[str]) -> None:
+    sh, ps = sh_flags(), ps_flags("install.ps1")
     if not sh or not ps:
         warns.append(
             "WARN installer parity skipped: parsed 0 flags from "
@@ -275,6 +289,24 @@ def check_installer_parity(warns: list[str]) -> None:
         warns.append(f"WARN flags in install.sh but not install.ps1: {only_sh}")
     if only_ps:
         warns.append(f"WARN flags in install.ps1 but not install.sh: {only_ps}")
+
+    # Check G: update.ps1 must stay in sync with install.ps1 on -Target ValidateSet (FAIL)
+    # and forwarded parameter set (WARN).
+    if (ROOT / "update.ps1").exists():
+        inst_targets = ps_target_set("install.ps1")
+        upd_targets = ps_target_set("update.ps1")
+        if not inst_targets or not upd_targets or inst_targets != upd_targets:
+            fails.append(
+                f"FAIL update.ps1: -Target ValidateSet {sorted(upd_targets)} "
+                f"!= install.ps1 {sorted(inst_targets)}"
+            )
+        upd_flags = ps_flags("update.ps1")
+        only_inst = sorted(ps - upd_flags)
+        only_upd = sorted(upd_flags - ps)
+        if only_inst:
+            warns.append(f"WARN flags in install.ps1 but not update.ps1: {only_inst}")
+        if only_upd:
+            warns.append(f"WARN flags in update.ps1 but not install.ps1: {only_upd}")
 
 
 def main() -> int:
@@ -291,7 +323,7 @@ def main() -> int:
     check_commands(fails)
     check_skills(fails)
     check_installer_pinning(fails)
-    check_installer_parity(warns)
+    check_installer_parity(fails, warns)
 
     for w in warns:
         sys.stderr.write(w + "\n")

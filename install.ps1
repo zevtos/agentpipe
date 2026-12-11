@@ -3,13 +3,14 @@
 .SYNOPSIS
     agentpipe — Install Script (Windows PowerShell)
 .DESCRIPTION
-    Copies agents, commands, and skills from this repo to ~/.claude/ (Claude Code, default)
-    or ~/.codex/skills/ (Codex CLI, with -Target codex; agents and commands are skipped)
-    or ~/.gemini/config/skills/ (Antigravity, with -Target antigravity; skills + hooks + launchers).
+    Copies agents, commands, and skills from this repo to ~/.claude/ (Claude Code, default),
+    ~/.codex/skills/ (Codex CLI, with -Target codex; agents and commands are skipped),
+    or ~/.gemini/config/ (Antigravity, with -Target antigravity; translated custom agents,
+    commands as /<name> skills, domain skills, baseline rule, hooks, and launchers).
 .EXAMPLE
     .\install.ps1                          # install for Claude Code (default)
     .\install.ps1 -Target codex            # install for Codex CLI (skills only)
-    .\install.ps1 -Target antigravity      # install for Antigravity (skills + hooks + launchers)
+    .\install.ps1 -Target antigravity      # install for Antigravity (agents + commands + skills + rules + hooks + launchers)
     .\install.ps1 -Dry                     # preview what would be copied
     .\install.ps1 -Diff                    # show repo vs installed differences
     .\install.ps1 -Pull                    # copy installed back to repo
@@ -18,9 +19,9 @@
     .\install.ps1 -CleanSoundHooks         # strip Stop+Notification sound hooks from settings/hooks config
     .\install.ps1 -NoAttributionFix        # skip Co-Authored-By suppression layer
     .\install.ps1 -NoConfigDefaults        # skip $schema + safe defaults + deny list
-    .\install.ps1 -NoClaudeMd              # skip neutral CLAUDE.md baseline (install-if-missing)
+    .\install.ps1 -NoClaudeMd              # skip neutral baseline rules (install-if-missing)
     .\install.ps1 -NoGostValidation        # skip gost-report Stop-hook validator (default: on)
-    .\install.ps1 -SkillsOnly              # copy only skills/* (skip agents, commands, hooks)
+    .\install.ps1 -SkillsOnly              # copy only skills/* (skip agents, commands, hooks, rules)
     .\install.ps1 -NoLaunchers             # skip installing gr/us/dkb CLI launchers onto PATH
     .\install.ps1 -WithSoundHooks          # opt-in: Stop sound hook only (one beep per turn)
     .\install.ps1 -WithNotificationSound   # opt-in: Claude Notification sound hook only
@@ -32,13 +33,13 @@
     .\install.ps1 -WithEnvDefaults         # merge maxed perf/privacy env into settings.json
     .\install.ps1 -WithCcstatusline        # add ccstatusline statusLine (install-if-missing)
     .\install.ps1 -WithCaveman             # install caveman (third-party curl|bash, gated)
-    .\install.ps1 -ModelProfile opus       # all agents on opus (default: mixed)
+    .\install.ps1 -ModelProfile opus       # all agents on opus / pro (default: mixed)
     .\install.ps1 -ShowVersion             # show version
 
-    Presets (ladder: minimum < default < senior < god; plus codex-full). A preset
+    Presets (ladder: minimum < default < senior < god; plus codex-full and antigravity-full). A preset
     sets per-layer DEFAULTS; explicit flags override; -SkillsOnly wins. Resolved
     manifest prints before install and under -Dry.
-      minimum     tools + safety only (no attribution-fix / claude-md / gost-validation)
+      minimum     tools + safety only (no attribution-fix / baseline rules / gost-validation)
       default     the no-flag baseline
       senior      default + Stop sound + thinking + maxed settings defaults (effortLevel=xhigh)
       god         senior + ccstatusline + caveman + gh + claude-skip alias +
@@ -47,7 +48,8 @@
       codex-full  Codex-native bundle (implies -Target codex): skills + gost-config +
                   Stop sound + launchers
       antigravity-full  Antigravity-native bundle (implies -Target antigravity):
-                  skills + gost-config + gost-validation + Stop sound + launchers
+                  agents + commands (as /<name> skills) + domain skills + baseline rule +
+                  gost-config + gost-validation + Stop sound + launchers
 #>
 param(
     [ValidateSet("claude", "codex", "antigravity")]
@@ -99,6 +101,7 @@ $AgentsSrc = Join-Path $ScriptDir "agents"
 $CommandsSrc = Join-Path $ScriptDir "commands"
 $SkillsSrc = Join-Path $ScriptDir "skills"
 $HookSrc = Join-Path $ScriptDir "scripts/git-hooks/commit-msg"
+$AgyTranslate = Join-Path $ScriptDir "scripts/antigravity-translate.py"
 $ClaudeMdSrc = Join-Path $ScriptDir "scripts/CLAUDE.md.example"
 $GostConfigSrc = Join-Path $ScriptDir "skills/gost-report/scripts/config.env.example"
 $GitTemplateDir = Join-Path $env:USERPROFILE ".git-templates"
@@ -165,7 +168,7 @@ switch ($Preset) {
     "antigravity-full" {
         if (-not $Bound.ContainsKey("Target"))         { $Target = "antigravity" }
         if (-not $Bound.ContainsKey("WithSoundHooks")) { $WithSoundHooks = $true }
-        # gost-validation and launchers are on by default already
+        # baseline rules, gost-validation, and launchers are on by default already
     }
 }
 
@@ -188,16 +191,15 @@ switch ($Target) {
     }
     "antigravity" {
         $Base = if ($env:GEMINI_CONFIG_DIR) { $env:GEMINI_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".gemini\config" }
-        $AgentsDst   = $null
-        $CommandsDst = $null
+        $AgentsDst   = Join-Path $Base "agents"
+        $CommandsDst = Join-Path $Base "skills"
         $SkillsDst   = Join-Path $Base "skills"
     }
 }
 
 # -SkillsOnly: drop everything except the skills copy. Mirrors install.sh —
 # null out the agent + command destinations (every action gates on those) and
-# turn off every feature-flag layer. Composes with both -Target claude and
-# -Target codex.
+# turn off every feature-flag layer. Composes with all targets.
 if ($SkillsOnly) {
     $AgentsDst = $null
     $CommandsDst = $null
@@ -227,14 +229,23 @@ function Show-CodexSkipNotice {
         Write-Warn "Codex agents use a different TOML format - skipped agents/. See README for details."
         Write-Info "Codex skills installed to ~/.codex/skills/."
     } elseif ($Target -eq "antigravity") {
-        Write-Info "Antigravity skills installed to $SkillsDst (commands/ and agents/ skipped)."
+        if ($SkillsOnly) {
+            Write-Info "Antigravity domain skills installed to $SkillsDst."
+        } else {
+            Write-Info "Antigravity customizations installed to $Base (agents/, skills/, rules/, hooks.json)."
+            Write-Info "Workflow commands installed as /<name> skills (/plan -> /arch-plan to keep built-in /plan)."
+        }
         Write-Info "Tip: run 'dkb mcp install --client antigravity' to register doc2kb MCP search."
     }
 }
 
 function Show-SkillsOnlyNotice {
-    if ($SkillsOnly -and ($Target -eq "claude" -or $Target -eq "antigravity")) {
-        Write-Warn "-SkillsOnly - skipped agents/, commands/, and all settings/hook layers"
+    if ($SkillsOnly) {
+        if ($Target -eq "codex") {
+            Write-Warn "-SkillsOnly - skipped hook layers"
+        } else {
+            Write-Warn "-SkillsOnly - skipped agents/, commands/, and all settings/hook/rule layers"
+        }
     }
 }
 
@@ -304,7 +315,7 @@ function Test-ConfigDefaultsActive {
 }
 
 function Test-ClaudeMdActive {
-    return ($Target -eq "claude" -and -not $NoClaudeMd)
+    return (($Target -eq "claude" -or $Target -eq "antigravity") -and -not $NoClaudeMd)
 }
 
 function Test-StopSoundActive {
@@ -632,10 +643,36 @@ function Do-ConfigDefaultsDry {
     Write-Host ""
 }
 
-# --- CLAUDE.md baseline (claude target only, install-if-missing) ---
+# --- Baseline rules layer (claude + antigravity targets, install-if-missing) ---
+
+function Test-AntigravityBaselineExists {
+    if ((Test-Path (Join-Path $Base "rules\agentpipe-baseline.md")) -or
+        (Test-Path (Join-Path $Base "AGENTS.md")) -or
+        (Test-Path (Join-Path $Base "GEMINI.md"))) {
+        return $true
+    }
+    if (-not $env:GEMINI_CONFIG_DIR) {
+        if ((Test-Path (Join-Path $env:USERPROFILE ".gemini\AGENTS.md")) -or
+            (Test-Path (Join-Path $env:USERPROFILE ".gemini\GEMINI.md"))) {
+            return $true
+        }
+    }
+    return $false
+}
 
 function Do-ClaudeMd {
     if (-not (Test-ClaudeMdActive)) { return }
+    if ($Target -eq "antigravity") {
+        $dst = Join-Path $Base "rules\agentpipe-baseline.md"
+        if (Test-AntigravityBaselineExists) {
+            Write-Ok "rules/agentpipe-baseline.md (or global AGENTS.md/GEMINI.md) already exists - not overwriting"
+        } else {
+            New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+            Render-AntigravityBaselineRule $ClaudeMdSrc $dst
+            Write-Ok "rules/agentpipe-baseline.md installed (neutral baseline) -> $dst"
+        }
+        return
+    }
     $dst = Join-Path $Base "CLAUDE.md"
     if (Test-Path $dst) {
         Write-Ok "claude-md/CLAUDE.md already exists - not overwriting"
@@ -648,6 +685,16 @@ function Do-ClaudeMd {
 
 function Do-ClaudeMdDry {
     if (-not (Test-ClaudeMdActive)) { return }
+    if ($Target -eq "antigravity") {
+        Write-Host "Baseline rule (Antigravity):"
+        if (Test-AntigravityBaselineExists) {
+            Write-Host "  = rules/agentpipe-baseline.md (or global AGENTS.md/GEMINI.md already exists, will not overwrite)"
+        } else {
+            Write-Info "+ rules/agentpipe-baseline.md (neutral baseline, trigger: always_on, install-if-missing)"
+        }
+        Write-Host ""
+        return
+    }
     Write-Host "Claude.md baseline:"
     $dst = Join-Path $Base "CLAUDE.md"
     if (Test-Path $dst) {
@@ -660,7 +707,7 @@ function Do-ClaudeMdDry {
 
 # --- gost-report persona config (XDG, install-if-missing) ---
 # Skill reads the config at runtime to fill TitleConfig defaults: FIO, group,
-# teacher. Path independent of skill install location, works for claude+codex.
+# teacher. Path independent of skill install location, works for all targets.
 
 function Get-GostConfigPath {
     if ($env:GOST_REPORT_CONFIG) { return $env:GOST_REPORT_CONFIG }
@@ -698,7 +745,7 @@ function Do-GostConfigDry {
 }
 
 # --- Sound hooks (opt-in) ---
-# -WithSoundHooks         → Stop sound hook only (one beep when Claude/Codex finishes)
+# -WithSoundHooks         → Stop sound hook only (one beep when Claude/Antigravity/Codex finishes)
 # -WithNotificationSound  → Notification sound hook only (Claude permission/wait-for-input)
 # Passing both is allowed; a warning is printed because Notification often
 # fires right after Stop, producing two beeps in sequence.
@@ -721,7 +768,8 @@ function Merge-SoundHook($eventName, $cmd) {
     $base = $r.Hash
 
     if ($Target -eq "antigravity") {
-        $agyCmd = "$cmd & echo {}"
+        # Silence PowerShell profile/banner output so stdout stays strictly valid protojson ({}).
+        $agyCmd = 'powershell -NoProfile -NonInteractive -Command "[console]::beep(880,150)" >NUL 2>NUL & echo {}'
         $base["agentpipe-stop-sound"] = @{
             Stop = @(@{ type = "command"; command = $agyCmd; timeout = 10 })
         }
@@ -1357,6 +1405,8 @@ function Test-PlaywrightPresent {
     }
     $settings = Join-Path $script:Base "settings.json"
     if ((Test-Path $settings) -and (Select-String -Quiet -Path $settings -Pattern '"playwright"' -ErrorAction SilentlyContinue)) { return $true }
+    $mcpCfg = Join-Path $script:Base "mcp_config.json"
+    if ((Test-Path $mcpCfg) -and (Select-String -Quiet -Path $mcpCfg -Pattern '"playwright"' -ErrorAction SilentlyContinue)) { return $true }
     return $false
 }
 
@@ -1418,7 +1468,7 @@ function Show-PresetManifest {
     if ($SkillsOnly) { Write-Host "    mode:                skills-only (agents/commands/settings layers off)" }
     Write-Host "    attribution-fix:     $(Get-MState { Test-AttributionActive })"
     Write-Host "    config-defaults:     $(Get-MState { Test-ConfigDefaultsActive })"
-    Write-Host "    claude-md baseline:  $(Get-MState { Test-ClaudeMdActive })"
+    Write-Host "    baseline rules:      $(Get-MState { Test-ClaudeMdActive })"
     Write-Host "    gost persona config: $(Get-MState { Test-GostConfigActive })"
     Write-Host "    gost-validation:     $(Get-MState { Test-GostValidationActive })"
     Write-Host "    launchers gr/us/dkb: $(Get-MState { Test-LaunchersActive })"
@@ -1440,15 +1490,16 @@ function Show-PresetCodexDowngradeNotice {
         Write-Warn "  skills/gost-config/stop-sound/launchers apply. Use -Preset codex-full."
     } elseif ($Target -eq "antigravity" -and $Preset -in @("minimum", "default", "senior", "god")) {
         Write-Warn "Preset '$Preset' targets Claude Code; under -Target antigravity only"
-        Write-Warn "  skills/gost-config/gost-validation/stop-sound/launchers apply. Use -Preset antigravity-full."
+        Write-Warn "  agents/commands/skills/baseline-rule/gost-config/gost-validation/stop-sound/launchers apply. Use -Preset antigravity-full."
     }
 }
 
-# --- Model-profile layer (claude target only) ---
+# --- Model-profile & Antigravity translation helpers ---
 # See install.sh's "Model-profile layer" comment for the design rationale.
 # Three presets: opus, sonnet, mixed (default = canonical opus-for-architect+
 # security, sonnet-for-the-rest). agents/*.md are NEVER modified — rewriting
-# happens at copy time. Choice is persisted to settings.json/agentpipeModelProfile.
+# happens at copy time. Choice is persisted to settings.json/agentpipeModelProfile
+# on Claude; on Antigravity opus -> pro, sonnet -> flash, mixed -> pro/inherit.
 
 function Get-CanonicalModel($agentName) {
     if ($agentName -eq "architect" -or $agentName -eq "security") { return "opus" }
@@ -1467,6 +1518,74 @@ function Apply-ModelRewrite($srcPath, $dstPath, $profile) {
     $content = [System.IO.File]::ReadAllText($srcPath, $enc)
     $newContent = [regex]::Replace($content, '(?m)^model: (opus|sonnet|haiku).*$', "model: $target")
     [System.IO.File]::WriteAllText($dstPath, $newContent, $enc)
+}
+
+function Get-RealPython {
+    # Skip Microsoft Store app-execution alias stubs under WindowsApps.
+    foreach ($name in @("python", "python3")) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -and ($cmd.Source -notmatch '\\Microsoft\\WindowsApps\\')) {
+            return $cmd.Source
+        }
+    }
+    return $null
+}
+
+function Get-AntigravityCommandName($srcPath) {
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($srcPath)
+    if ($stem -eq "plan") { return "arch-plan" }
+    return $stem
+}
+
+function Invoke-AgyTranslate($argsList, $dstPath) {
+    $py = Get-RealPython
+    if (-not $py) { return $false }
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $prevOut = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = $enc
+        $out = (& $py $AgyTranslate @argsList)
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $text = ($out -join "`n") + "`n"
+        $dir = Split-Path $dstPath -Parent
+        if ($dir) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($dstPath, $text, $enc)
+        return $true
+    } finally {
+        [Console]::OutputEncoding = $prevOut
+    }
+}
+
+function Render-AgentFile($srcPath, $dstPath, $profile) {
+    if ($Target -eq "antigravity") {
+        if (-not (Invoke-AgyTranslate @("agent", $srcPath, "--model-profile", $profile) $dstPath)) {
+            throw "python required to translate Antigravity agents ($AgyTranslate)"
+        }
+        return
+    }
+    Apply-ModelRewrite $srcPath $dstPath $profile
+}
+
+function Render-CommandFile($srcPath, $dstPath) {
+    if ($Target -eq "antigravity") {
+        if (-not (Invoke-AgyTranslate @("command", $srcPath) $dstPath)) {
+            throw "python required to translate Antigravity commands ($AgyTranslate)"
+        }
+        return
+    }
+    Copy-Item $srcPath -Destination $dstPath -Force
+}
+
+function Render-AntigravityBaselineRule($srcPath, $dstPath) {
+    if (Invoke-AgyTranslate @("baseline-rule", $srcPath) $dstPath) { return }
+    # Pure-PowerShell fallback if python is not yet installed.
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $body = [System.IO.File]::ReadAllText($srcPath, $enc)
+    $body = $body.Replace("This is a neutral baseline of rules I want Claude to follow across all projects.", "This is a neutral baseline of rules to follow across all projects.")
+    $body = $body.Replace('Installed by agentpipe to `~/.claude/CLAUDE.md` ONLY if no file exists there', 'Installed by agentpipe to `~/.gemini/config/rules/agentpipe-baseline.md` ONLY if no global rule file exists')
+    $body = $body.Replace('`./.claude/CLAUDE.md` or in a project''s own conventions doc.', 'project-level `AGENTS.md`, `GEMINI.md`, or `.agents/rules/`.')
+    $front = "---`ntrigger: always_on`ndescription: 'Neutral baseline rules for communication, honesty, scope, code, and workflow.'`n---`n`n"
+    [System.IO.File]::WriteAllText($dstPath, $front + $body.TrimStart("`r", "`n"), $enc)
 }
 
 function Read-PersistedProfile {
@@ -1626,20 +1745,35 @@ function Do-Install {
     $count = 0
 
     if ($AgentsDst) {
-        New-Item -ItemType Directory -Path $AgentsDst -Force | Out-Null
-        Get-ChildItem "$AgentsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            Apply-ModelRewrite $_.FullName (Join-Path $AgentsDst $_.Name) $ModelProfile
-            Write-Ok "agents/$($_.Name)"
-            $count++
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "python not found - skipping Antigravity agent translation"
+        } else {
+            New-Item -ItemType Directory -Path $AgentsDst -Force | Out-Null
+            Get-ChildItem "$AgentsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                Render-AgentFile $_.FullName (Join-Path $AgentsDst $_.Name) $ModelProfile
+                Write-Ok "agents/$($_.Name)"
+                $count++
+            }
         }
     }
 
     if ($CommandsDst) {
-        New-Item -ItemType Directory -Path $CommandsDst -Force | Out-Null
-        Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName -Destination (Join-Path $CommandsDst $_.Name) -Force
-            Write-Ok "commands/$($_.Name)"
-            $count++
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "python not found - skipping Antigravity command translation"
+        } else {
+            New-Item -ItemType Directory -Path $CommandsDst -Force | Out-Null
+            Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($Target -eq "antigravity") {
+                    $cname = Get-AntigravityCommandName $_.FullName
+                    $dstFile = Join-Path (Join-Path $CommandsDst $cname) "SKILL.md"
+                    Render-CommandFile $_.FullName $dstFile
+                    Write-Ok "skills/$cname/SKILL.md (from commands/$($_.Name))"
+                } else {
+                    Render-CommandFile $_.FullName (Join-Path $CommandsDst $_.Name)
+                    Write-Ok "commands/$($_.Name)"
+                }
+                $count++
+            }
         }
     }
 
@@ -1652,11 +1786,10 @@ function Do-Install {
             # The freshly-shipped ensure_env owns the move (no-op when no data);
             # runtime migration alone loses the race with the Remove-Item below.
             if (Test-Path $dst) {
-                $py = Get-Command python3 -ErrorAction SilentlyContinue
-                if (-not $py) { $py = Get-Command python -ErrorAction SilentlyContinue }
+                $py = Get-RealPython
                 $envScript = Join-Path $_.FullName "scripts\ensure_env.py"
                 if ($py -and (Test-Path $envScript)) {
-                    try { & $py.Source $envScript "--migrate-from" $dst 2>&1 | Out-Null } catch { }
+                    try { & $py $envScript "--migrate-from" $dst 2>&1 | Out-Null } catch { }
                 }
                 Remove-Item $dst -Recurse -Force
             }
@@ -1769,11 +1902,21 @@ function Do-Uninstall {
 
     if ($CommandsDst) {
         Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            $dst = Join-Path $CommandsDst $_.Name
-            if (Test-Path $dst) {
-                Remove-Item $dst
-                Write-Ok "removed commands/$($_.Name)"
-                $count++
+            if ($Target -eq "antigravity") {
+                $cname = Get-AntigravityCommandName $_.FullName
+                $dstDir = Join-Path $CommandsDst $cname
+                if (Test-Path $dstDir) {
+                    Remove-Item $dstDir -Recurse -Force
+                    Write-Ok "removed skills/$cname/"
+                    $count++
+                }
+            } else {
+                $dst = Join-Path $CommandsDst $_.Name
+                if (Test-Path $dst) {
+                    Remove-Item $dst
+                    Write-Ok "removed commands/$($_.Name)"
+                    $count++
+                }
             }
         }
     }
@@ -1805,8 +1948,11 @@ function Do-Uninstall {
     Remove-LegacyCodexSkills
     $count += $Script:LegacyCodexCleanedCount
 
+    $seenDirs = @{}
     foreach ($d in @($AgentsDst, $CommandsDst, $SkillsDst)) {
-        if ($d -and (Test-Path $d) -and (@(Get-ChildItem $d).Count -eq 0)) {
+        if (-not $d -or $seenDirs.ContainsKey($d)) { continue }
+        $seenDirs[$d] = $true
+        if ((Test-Path $d) -and (@(Get-ChildItem $d).Count -eq 0)) {
             Remove-Item $d
             Write-Ok "removed $((Split-Path $d -Leaf))/"
         }
@@ -1835,11 +1981,19 @@ function Do-Uninstall {
     Do-LaunchersRemove
 
     # State agentpipe cannot safely auto-reverse (external tools live in the user's
-    # package managers; settings.json env/hooks may be user-merged).
+    # package managers; user-edited rule/settings files are preserved).
     Write-Host ""
     Write-Info "Left in place (remove manually if you no longer want them):"
-    Write-Info "  settings.json env/hooks keys (env xhigh, sound, gost-validation) - edit settings.json"
-    Write-Info "  caveman    - see github.com/JuliusBrussee/caveman for removal"
+    if ($Target -eq "claude") {
+        Write-Info "  settings.json env/hooks keys (env xhigh, sound, gost-validation) - edit $Base\settings.json"
+        Write-Info "  CLAUDE.md baseline - $Base\CLAUDE.md (user-owned once created)"
+        Write-Info "  caveman    - see github.com/JuliusBrussee/caveman for removal"
+    } elseif ($Target -eq "antigravity") {
+        Write-Info "  baseline rule - $Base\rules\agentpipe-baseline.md (user-owned once created)"
+        Write-Info "  doc2kb MCP (if installed) - run 'dkb mcp uninstall --client antigravity' or edit $Base\mcp_config.json"
+    } elseif ($Target -eq "codex") {
+        Write-Info "  Codex Stop sound hook (if installed) - run '.\install.ps1 -Target codex -CleanSoundHooks'"
+    }
     Write-Info "  gh         - your package manager (winget uninstall / choco uninstall gh / ...)"
     Write-Info "  @playwright/cli - npm uninstall -g @playwright/cli"
     Write-Info "  MinerU tier (doc2kb) - delete the doc2kb venv under your agentpipe state dir"
@@ -1855,43 +2009,69 @@ function Do-Dry {
 
     if ($AgentsDst) {
         Write-Host "Agents (model-profile: $ModelProfile):"
-        $tmp = [System.IO.Path]::GetTempFileName()
-        try {
-            Get-ChildItem "$AgentsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-                $dst = Join-Path $AgentsDst $_.Name
-                Apply-ModelRewrite $_.FullName $tmp $ModelProfile
-                if (Test-Path $dst) {
-                    $srcHash = (Get-FileHash $tmp).Hash
-                    $dstHash = (Get-FileHash $dst).Hash
-                    if ($srcHash -eq $dstHash) {
-                        Write-Host "  = $($_.Name) (identical)"
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "  ! python not found - would skip Antigravity agent translation"
+        } else {
+            $tmp = [System.IO.Path]::GetTempFileName()
+            try {
+                Get-ChildItem "$AgentsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                    $dst = Join-Path $AgentsDst $_.Name
+                    Render-AgentFile $_.FullName $tmp $ModelProfile
+                    if (Test-Path $dst) {
+                        $srcHash = (Get-FileHash $tmp).Hash
+                        $dstHash = (Get-FileHash $dst).Hash
+                        if ($srcHash -eq $dstHash) {
+                            Write-Host "  = $($_.Name) (identical)"
+                        } else {
+                            Write-Warn "~ $($_.Name) (CHANGED)"
+                        }
                     } else {
-                        Write-Warn "~ $($_.Name) (CHANGED)"
+                        Write-Info "+ $($_.Name) (NEW)"
                     }
-                } else {
-                    Write-Info "+ $($_.Name) (NEW)"
                 }
+            } finally {
+                if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
             }
-        } finally {
-            if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
         }
         Write-Host ""
     }
 
     if ($CommandsDst) {
-        Write-Host "Commands:"
-        Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            $dst = Join-Path $CommandsDst $_.Name
-            if (Test-Path $dst) {
-                $srcHash = (Get-FileHash $_.FullName).Hash
-                $dstHash = (Get-FileHash $dst).Hash
-                if ($srcHash -eq $dstHash) {
-                    Write-Host "  = $($_.Name) (identical)"
-                } else {
-                    Write-Warn "~ $($_.Name) (CHANGED)"
+        if ($Target -eq "antigravity") {
+            Write-Host "Commands (as Antigravity /<name> skills in $CommandsDst):"
+        } else {
+            Write-Host "Commands:"
+        }
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "  ! python not found - would skip Antigravity command translation"
+        } else {
+            $tmp = [System.IO.Path]::GetTempFileName()
+            try {
+                Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ($Target -eq "antigravity") {
+                        $cname = Get-AntigravityCommandName $_.FullName
+                        $dst = Join-Path (Join-Path $CommandsDst $cname) "SKILL.md"
+                        $label = "$cname/SKILL.md (from $($_.Name))"
+                        Render-CommandFile $_.FullName $tmp
+                    } else {
+                        $dst = Join-Path $CommandsDst $_.Name
+                        $label = $_.Name
+                        Copy-Item $_.FullName -Destination $tmp -Force
+                    }
+                    if (Test-Path $dst) {
+                        $srcHash = (Get-FileHash $tmp).Hash
+                        $dstHash = (Get-FileHash $dst).Hash
+                        if ($srcHash -eq $dstHash) {
+                            Write-Host "  = $label (identical)"
+                        } else {
+                            Write-Warn "~ $label (CHANGED)"
+                        }
+                    } else {
+                        Write-Info "+ $label (NEW)"
+                    }
                 }
-            } else {
-                Write-Info "+ $($_.Name) (NEW)"
+            } finally {
+                if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
             }
         }
         Write-Host ""
@@ -1947,33 +2127,63 @@ function Do-Diff {
     Write-Info "Comparing repo <-> installed at $Base (target: $Target)"
     $hasDiff = $false
 
-    $pairs = @()
-    if ($AgentsDst)   { $pairs += @{ Label = "agents"; Src = $AgentsSrc; Dst = $AgentsDst; Rewrite = $true } }
-    if ($CommandsDst) { $pairs += @{ Label = "commands"; Src = $CommandsSrc; Dst = $CommandsDst; Rewrite = $false } }
-
-    foreach ($pair in $pairs) {
-        Get-ChildItem "$($pair.Src)\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            $dstFile = Join-Path $pair.Dst $_.Name
-            if (Test-Path $dstFile) {
-                if ($pair.Rewrite) {
-                    $tmp = [System.IO.Path]::GetTempFileName()
-                    try {
-                        Apply-ModelRewrite $_.FullName $tmp $ModelProfile
+    if ($AgentsDst) {
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "python not found - skipping Antigravity agent diff"
+        } else {
+            $tmp = [System.IO.Path]::GetTempFileName()
+            try {
+                Get-ChildItem "$AgentsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                    $dstFile = Join-Path $AgentsDst $_.Name
+                    if (Test-Path $dstFile) {
+                        Render-AgentFile $_.FullName $tmp $ModelProfile
                         $srcContent = Get-Content $tmp -Raw
-                    } finally {
-                        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+                        $dstContent = Get-Content $dstFile -Raw
+                        if ($srcContent -ne $dstContent) {
+                            Write-Warn "agents/$($_.Name) differs"
+                            $hasDiff = $true
+                        }
+                    } else {
+                        Write-Warn "agents/$($_.Name) - not installed"
+                        $hasDiff = $true
                     }
-                } else {
-                    $srcContent = Get-Content $_.FullName -Raw
                 }
-                $dstContent = Get-Content $dstFile -Raw
-                if ($srcContent -ne $dstContent) {
-                    Write-Warn "$($pair.Label)/$($_.Name) differs"
-                    $hasDiff = $true
+            } finally {
+                if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
+    if ($CommandsDst) {
+        if ($Target -eq "antigravity" -and -not (Get-RealPython)) {
+            Write-Warn "python not found - skipping Antigravity command diff"
+        } else {
+            $tmp = [System.IO.Path]::GetTempFileName()
+            try {
+                Get-ChildItem "$CommandsSrc\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ($Target -eq "antigravity") {
+                        $cname = Get-AntigravityCommandName $_.FullName
+                        $dstFile = Join-Path (Join-Path $CommandsDst $cname) "SKILL.md"
+                        $label = "skills/$cname/SKILL.md"
+                    } else {
+                        $dstFile = Join-Path $CommandsDst $_.Name
+                        $label = "commands/$($_.Name)"
+                    }
+                    if (Test-Path $dstFile) {
+                        Render-CommandFile $_.FullName $tmp
+                        $srcContent = Get-Content $tmp -Raw
+                        $dstContent = Get-Content $dstFile -Raw
+                        if ($srcContent -ne $dstContent) {
+                            Write-Warn "$label differs"
+                            $hasDiff = $true
+                        }
+                    } else {
+                        Write-Warn "$label - not installed"
+                        $hasDiff = $true
+                    }
                 }
-            } else {
-                Write-Warn "$($pair.Label)/$($_.Name) - not installed"
-                $hasDiff = $true
+            } finally {
+                if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
             }
         }
     }
@@ -2052,27 +2262,33 @@ function Do-Pull {
     Write-Info "Pulling installed versions back to repo (target: $Target)"
     $count = 0
 
-    if ($AgentsDst -and (Test-Path $AgentsDst)) {
-        # Strip user-side profile rewrite back to canonical mixed defaults so the
-        # repo source-of-truth never gets contaminated by an installed all-opus
-        # or all-sonnet copy.
-        $stripped = $false
-        Get-ChildItem "$AgentsDst\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            Apply-ModelRewrite $_.FullName (Join-Path $AgentsSrc $_.Name) "mixed"
-            Write-Ok "agents/$($_.Name) <- installed"
-            $count++
-            $stripped = $true
+    if ($Target -eq "antigravity") {
+        if ($AgentsDst -or $CommandsDst) {
+            Write-Info "skipping translated Antigravity agents/commands on -Pull (edit repo agents/*.md and commands/*.md directly)"
         }
-        if ($stripped -and $ModelProfile -ne "mixed") {
-            Write-Info "pulled back to canonical mixed defaults - installed profile was $ModelProfile"
+    } else {
+        if ($AgentsDst -and (Test-Path $AgentsDst)) {
+            # Strip user-side profile rewrite back to canonical mixed defaults so the
+            # repo source-of-truth never gets contaminated by an installed all-opus
+            # or all-sonnet copy.
+            $stripped = $false
+            Get-ChildItem "$AgentsDst\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                Apply-ModelRewrite $_.FullName (Join-Path $AgentsSrc $_.Name) "mixed"
+                Write-Ok "agents/$($_.Name) <- installed"
+                $count++
+                $stripped = $true
+            }
+            if ($stripped -and $ModelProfile -ne "mixed") {
+                Write-Info "pulled back to canonical mixed defaults - installed profile was $ModelProfile"
+            }
         }
-    }
 
-    if ($CommandsDst -and (Test-Path $CommandsDst)) {
-        Get-ChildItem "$CommandsDst\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName -Destination (Join-Path $CommandsSrc $_.Name) -Force
-            Write-Ok "commands/$($_.Name) <- installed"
-            $count++
+        if ($CommandsDst -and (Test-Path $CommandsDst)) {
+            Get-ChildItem "$CommandsDst\*.md" -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item $_.FullName -Destination (Join-Path $CommandsSrc $_.Name) -Force
+                Write-Ok "commands/$($_.Name) <- installed"
+                $count++
+            }
         }
     }
 

@@ -86,19 +86,18 @@ export UNPAYWALL_EMAIL="you@example.com"
 
 # Run with auto language detection — most RU queries return useful hits via
 # OpenAlex/Crossref's RU-DOI catalogs alone.
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py ultrasearch.py \
-    "нейроинтерфейсы P300 систематический обзор" \
+# (Fallback if `us` is not on PATH: python3 <skill_dir>/scripts/ensure_env.py ultrasearch.py ...)
+us "нейроинтерфейсы P300 систематический обзор" \
     --max-papers 30 \
     --lang auto \
     --out /tmp/p300-review.md
 
 # Stage 3 full: 3-stage retrieval + multi-section synthesis (slower, higher
 # quality). Translations of RU abstracts cached in corpus.db for the next run.
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py ultrasearch.py \
-    "нейроинтерфейсы P300 систематический обзор" \
+us "нейроинтерфейсы P300 систематический обзор" \
     --max-papers 50 \
     --lang auto \
-    --profile full \
+    --retrieval-profile full \
     --render-graph \
     --out /tmp/p300-deep-review.md
 ```

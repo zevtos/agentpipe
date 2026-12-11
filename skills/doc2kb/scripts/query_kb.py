@@ -77,7 +77,7 @@ INDEX_DB_NAME = "_index.db"
 # an installed copy with a HIGHER number, and the engine refreshes a KB whose
 # bundled copy is lower — bump it on every change an older copy should not keep
 # answering for.
-ENGINE_REV = 4
+ENGINE_REV = 5
 
 # Format of `_index.db` this engine reads natively (index_kb.py writes it). An
 # index of another format is rebuilt before the query when index_kb is at hand.
@@ -1722,6 +1722,8 @@ def _delegate(argv: list[str]) -> Optional[int]:
     roots = [os.environ.get("DOC2KB_SKILL"),
              os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "skills", "doc2kb"),
              os.path.join(os.environ.get("GEMINI_CONFIG_DIR") or "~/.gemini/config", "skills", "doc2kb"),
+             os.path.join("~/.gemini", "antigravity-cli", "skills", "doc2kb"),
+             os.path.join("~/.gemini", "skills", "doc2kb"),
              os.path.join(os.environ.get("CODEX_HOME") or "~/.codex", "skills", "doc2kb"),
              os.path.join("~/.agents", "skills", "doc2kb")]
     best, best_rev = None, ENGINE_REV

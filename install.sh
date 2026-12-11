@@ -42,18 +42,20 @@ set -euo pipefail
 #                in non-interactive shells.
 #   codex-full — Codex-native bundle: skills + gost-config + Stop sound + launchers
 #                (implies --target codex unless --target is given).
-#   antigravity-full — Antigravity-native bundle: skills + gost-config +
-#                gost-validation Stop hook + Stop sound + launchers (implies
-#                --target antigravity unless --target is given).
+#   antigravity-full — Antigravity-native bundle: agents + commands (as /<name> skills) +
+#                domain skills + baseline rule + gost-config + gost-validation Stop hook +
+#                Stop sound + launchers (implies --target antigravity unless --target is given).
 #
 # Targets:
 #   claude (default) — copies agents, commands, and skills to ~/.claude/
 #   codex            — copies skills to ~/.codex/skills/.
 #                      Agents and commands are NOT installed: Codex agents use a different
 #                      TOML format and Codex CLI doesn't support custom slash commands.
-#   antigravity      — copies skills to ~/.gemini/config/skills/ + gost-report
-#                      Stop validation hook to ~/.gemini/config/hooks.json + CLI launchers.
-#                      Agents and commands are skipped (Antigravity uses its own format).
+#   antigravity      — installs translated custom agents to ~/.gemini/config/agents/,
+#                      workflow commands as /<name> skills (disable-model-invocation: true;
+#                      /plan -> /arch-plan) and domain skills to ~/.gemini/config/skills/,
+#                      baseline global rule to ~/.gemini/config/rules/agentpipe-baseline.md,
+#                      gost-report Stop hook to ~/.gemini/config/hooks.json, and CLI launchers.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION=$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null || echo "unknown")
@@ -62,6 +64,7 @@ COMMANDS_SRC="$SCRIPT_DIR/commands"
 SKILLS_SRC="$SCRIPT_DIR/skills"
 HOOK_SRC="$SCRIPT_DIR/scripts/git-hooks/commit-msg"
 JSON_MERGE="$SCRIPT_DIR/scripts/json-merge.py"
+AGY_TRANSLATE="$SCRIPT_DIR/scripts/antigravity-translate.py"
 CLAUDE_MD_SRC="$SCRIPT_DIR/scripts/CLAUDE.md.example"
 GOST_CONFIG_SRC="$SCRIPT_DIR/skills/gost-report/scripts/config.env.example"
 GIT_TEMPLATE_DIR="$HOME/.git-templates"
@@ -216,9 +219,11 @@ Targets:
   codex             Install skills only to ~/.codex/skills/ (Codex CLI).
                     Codex agents use TOML (different format) and Codex CLI
                     has no custom slash commands; both are skipped.
-  antigravity       Install skills to ~/.gemini/config/skills/, gost-report Stop
-                    validation hook to ~/.gemini/config/hooks.json, and launchers.
-                    Agents and commands are skipped.
+  antigravity       Install translated custom agents to ~/.gemini/config/agents/,
+                    workflow commands as /<name> skills (/plan -> /arch-plan) and
+                    domain skills to ~/.gemini/config/skills/, baseline global rule
+                    to ~/.gemini/config/rules/agentpipe-baseline.md, gost-report Stop
+                    hook to ~/.gemini/config/hooks.json, and CLI launchers.
 
 Actions:
   (no action)   Install
@@ -253,8 +258,8 @@ Presets (--preset <name>): one bundle instead of stacking flags. A preset sets
   codex-full  Codex-native bundle (implies --target codex unless --target is set):
               skills + gost-config + Stop sound + launchers.
   antigravity-full  Antigravity-native bundle (implies --target antigravity unless
-              --target is set): skills + gost-config + gost-validation + Stop sound
-              + launchers.
+              --target is set): agents + commands (as /<name> skills) + domain skills
+              + baseline rule + gost-config + gost-validation + Stop sound + launchers.
 
 Options:
   --preset <name>           Apply a preset bundle (minimum|default|senior|god|codex-full|antigravity-full).
@@ -296,43 +301,44 @@ Options:
                             skipped in non-interactive shells. god implies this.
   --no-mineru               Never pre-warm MinerU (overrides a preset that requests it).
   --no-attribution-fix      Skip Co-Authored-By suppression (settings keys + git hook).
-                            On by default for --target claude. Always off for codex.
+                            On by default for --target claude. Off for codex/antigravity.
   --no-config-defaults      Skip safe-defaults layer (\$schema URL, autoUpdatesChannel=stable,
                             cleanupPeriodDays=180, spinnerTipsEnabled=false, permissions.deny
                             for secrets and destructive Bash patterns).
-                            On by default for --target claude. Always off for codex.
-  --no-claude-md            Don't install ~/.claude/CLAUDE.md.example baseline.
-                            Default: install only if ~/.claude/CLAUDE.md does not exist
-                            (never overwrites). Always off for codex.
+                            On by default for --target claude. Off for codex/antigravity.
+  --no-claude-md            Don't install baseline global rules (~/.claude/CLAUDE.md for
+                            claude, ~/.gemini/config/rules/agentpipe-baseline.md for
+                            antigravity). Default: install-if-missing (never overwrites).
+                            Always off for codex.
   --no-gost-validation      Skip the deterministic Stop hook that runs gost-report's
                             validate.py against any .docx with a sibling sentinel file.
                             On by default for --target claude and --target antigravity —
                             invisible to the model in normal flow, fires only when the
                             generated .docx fails ГОСТ checks. Not installed for codex.
   --skills-only             Copy only skills/* — skip agents, commands, and every
-                            settings.json / hook layer (attribution, config-defaults,
-                            CLAUDE.md baseline, sound hooks, thinking summaries,
+                            settings.json / hook / rule layer (attribution, config-defaults,
+                            baseline rules, sound hooks, thinking summaries,
                             gost-validation). Works with all targets and composes with
                             --dry / --diff / --pull / --uninstall, scoping each action
-                            to skills only.
+                            to domain skills only.
   --no-launchers            Skip installing the gr/us/dkb CLI launchers onto PATH
                             (~/.local/bin by default; \$AGENTPIPE_BIN_DIR to override).
                             Launchers install with the skills unless a same-named
                             command already exists on PATH (then skipped, never clobbered).
-  --with-sound-hooks        Add a Stop sound hook (one beep when Claude/Codex finishes a turn).
-                            OS auto-detected: afplay/paplay/powershell beep. Off by default —
-                            personal preference.
+  --with-sound-hooks        Add a Stop sound hook (one beep when Claude, Antigravity, or
+                            Codex finishes a turn). OS auto-detected: afplay/paplay/
+                            powershell beep. Off by default — personal preference.
   --with-notification-sound Add a Notification sound hook (beep on permission prompts and
                             "waiting for input"). Independent of --with-sound-hooks. Passing
                             both is allowed but warns: Notification often fires right after
                             Stop, producing two beeps in sequence. Claude target only.
   --with-thinking-summaries Set showThinkingSummaries=true. Off by default — some users
-                            find the thinking output noisy. Always off for codex.
-  --model-profile <preset>  Per-agent model assignment. Presets: opus (all agents on opus),
-                            sonnet (all on sonnet), mixed (default — opus for architect+
-                            security, sonnet for the rest, matches agents/*.md source).
-                            Persisted to settings.json under agentpipeModelProfile so
-                            update.sh reuses the choice. Codex unaffected (agents skipped).
+                            find the thinking output noisy. Claude target only.
+  --model-profile <preset>  Per-agent model assignment. Presets: opus (all agents on opus /
+                            pro on Antigravity), sonnet (all on sonnet / flash on Antigravity),
+                            mixed (default — opus/pro for architect+security, sonnet/inherit
+                            for the rest). Persisted to Claude settings.json under
+                            agentpipeModelProfile so update.sh reuses it. Codex unaffected.
                             Note: opus profile costs ~5× more per session.
 EOF
             exit 0
@@ -405,6 +411,7 @@ apply_preset() {
             ;;
         antigravity-full)
             if [[ "$TARGET_SET" -eq 0 ]]; then TARGET="antigravity"; fi
+            _preset_set CLAUDE_MD 1 CLAUDE_MD_SET
             _preset_set GOST_VALIDATION 1 GOST_VALIDATION_SET
             _preset_set SOUND_HOOKS 1 SOUND_HOOKS_SET
             _preset_set LAUNCHERS 1 LAUNCHERS_SET
@@ -444,8 +451,8 @@ case "$TARGET" in
     antigravity)
         # Antigravity global customizations live in ~/.gemini/config/ (override via GEMINI_CONFIG_DIR).
         BASE="${GEMINI_CONFIG_DIR:-$HOME/.gemini/config}"
-        AGENTS_DST=""    # Antigravity subagents use native tool names & plugin layout — skipped
-        COMMANDS_DST=""  # Commands are Claude-specific — skipped
+        AGENTS_DST="$BASE/agents"
+        COMMANDS_DST="$BASE/skills"  # translated to <cmd>/SKILL.md (disable-model-invocation: true; plan -> arch-plan)
         SKILLS_DST="$BASE/skills"
         LEGACY_CODEX_SKILLS_DST=""
         ;;
@@ -479,8 +486,12 @@ if [[ "$SKILLS_ONLY" -eq 1 ]]; then
 fi
 
 skills_only_notice() {
-    if [[ "$SKILLS_ONLY" -eq 1 && ( "$TARGET" == "claude" || "$TARGET" == "antigravity" ) ]]; then
-        warn "--skills-only — skipped agents/, commands/, and all settings/hook layers"
+    if [[ "$SKILLS_ONLY" -eq 1 ]]; then
+        if [[ "$TARGET" == "codex" ]]; then
+            warn "--skills-only — skipped hook layers"
+        else
+            warn "--skills-only — skipped agents/, commands/, and all settings/hook/rule layers"
+        fi
     fi
 }
 
@@ -490,7 +501,12 @@ codex_skip_notice() {
         warn "Codex agents use a different TOML format — skipped agents/. See README for details."
         info "Codex skills installed to ~/.codex/skills/."
     elif [[ "$TARGET" == "antigravity" ]]; then
-        info "Antigravity skills installed to $SKILLS_DST (commands/ and agents/ skipped)."
+        if [[ "$SKILLS_ONLY" -eq 1 ]]; then
+            info "Antigravity domain skills installed to $SKILLS_DST."
+        else
+            info "Antigravity customizations installed to $BASE (agents/, skills/, rules/, hooks.json)."
+            info "Workflow commands installed as /<name> skills (/plan -> /arch-plan to keep built-in /plan)."
+        fi
         info "Tip: run 'dkb mcp install --client antigravity' to register doc2kb MCP search."
     fi
 }
@@ -867,16 +883,38 @@ PY
     return 0
 }
 
-# --- CLAUDE.md baseline (claude target only, install-if-missing) ---
-# Copies a neutral baseline to ~/.claude/CLAUDE.md ONLY if no file exists.
-# Never overwrites — user's existing rules are sacred.
+# --- Baseline rules layer (claude + antigravity targets, install-if-missing) ---
+# Copies a neutral baseline to ~/.claude/CLAUDE.md (Claude) or translates it to
+# ~/.gemini/config/rules/agentpipe-baseline.md (Antigravity) ONLY if no global
+# rule file exists yet. Never overwrites — user's existing rules are sacred.
 
 claude_md_active() {
-    [[ "$TARGET" == "claude" && "$CLAUDE_MD" -eq 1 ]]
+    [[ ( "$TARGET" == "claude" || "$TARGET" == "antigravity" ) && "$CLAUDE_MD" -eq 1 ]]
+}
+
+_antigravity_baseline_exists() {
+    [[ -f "$BASE/rules/agentpipe-baseline.md" || -f "$BASE/AGENTS.md" || -f "$BASE/GEMINI.md" ]] && return 0
+    if [[ -z "${GEMINI_CONFIG_DIR:-}" ]]; then
+        [[ -f "$HOME/.gemini/AGENTS.md" || -f "$HOME/.gemini/GEMINI.md" ]] && return 0
+    fi
+    return 1
 }
 
 do_claude_md() {
     claude_md_active || return 0
+    if [[ "$TARGET" == "antigravity" ]]; then
+        local dst="$BASE/rules/agentpipe-baseline.md"
+        if _antigravity_baseline_exists; then
+            log "rules/agentpipe-baseline.md (or global AGENTS.md/GEMINI.md) already exists — not overwriting"
+        elif ! command -v python3 >/dev/null 2>&1; then
+            warn "python3 not found — skipping Antigravity baseline rule"
+        else
+            mkdir -p "$BASE/rules"
+            python3 "$AGY_TRANSLATE" baseline-rule "$CLAUDE_MD_SRC" > "$dst"
+            log "rules/agentpipe-baseline.md installed (neutral baseline) → $dst"
+        fi
+        return 0
+    fi
     local dst="$BASE/CLAUDE.md"
     if [[ -f "$dst" ]]; then
         log "claude-md/CLAUDE.md already exists — not overwriting"
@@ -889,6 +927,16 @@ do_claude_md() {
 
 do_claude_md_dry() {
     claude_md_active || return 0
+    if [[ "$TARGET" == "antigravity" ]]; then
+        echo "Baseline rule (Antigravity):"
+        if _antigravity_baseline_exists; then
+            echo "  = rules/agentpipe-baseline.md (or global AGENTS.md/GEMINI.md already exists, will not overwrite)"
+        else
+            info "  + rules/agentpipe-baseline.md (neutral baseline, trigger: always_on, install-if-missing)"
+        fi
+        echo ""
+        return 0
+    fi
     echo "Claude.md baseline:"
     local dst="$BASE/CLAUDE.md"
     if [[ -f "$dst" ]]; then
@@ -902,7 +950,7 @@ do_claude_md_dry() {
 # --- gost-report persona config (XDG, install-if-missing) ---
 # Skill reads ~/.config/gost-report/config (or $XDG_CONFIG_HOME/...) at runtime
 # to fill TitleConfig defaults: FIO, group, teacher. Path is independent of
-# the skill install location, so it works for both claude and codex targets.
+# the skill install location, so it works for all targets.
 
 gost_config_path() {
     if [[ -n "${GOST_REPORT_CONFIG:-}" ]]; then
@@ -947,7 +995,7 @@ do_gost_config_dry() {
 
 # --- Sound hooks (opt-in) ---
 # Stop and Notification are independent audible cues. OS auto-detected.
-# --with-sound-hooks         → Stop only (one beep when Claude/Codex finishes a turn)
+# --with-sound-hooks         → Stop only (one beep when Claude/Antigravity/Codex finishes a turn)
 # --with-notification-sound  → Notification only (Claude permission/wait-for-input)
 # Both flags together print a warning — Notification often fires right after
 # Stop, producing two beeps in sequence at the end of a chat.
@@ -995,9 +1043,9 @@ _merge_sound_hook() {
     fi
     if [[ "$TARGET" == "antigravity" ]]; then
         # Antigravity hooks.json uses top-level named hooks with flat Stop handler arrays,
-        # and parses stdout as protojson ({} allows stop cleanly).
+        # and parses stdout strictly as protojson ({} allows stop cleanly; silence cue stdout).
         local hook_config="$BASE/hooks.json"
-        local agy_cmd="($cmd); printf '{}\\n'"
+        local agy_cmd="($cmd) >/dev/null 2>&1; printf '{}\\n'"
         local payload
         payload=$(CMD="$agy_cmd" python3 -c '
 import json, os
@@ -1292,6 +1340,38 @@ apply_model_rewrite() {
     agent_name=$(basename "$src" .md)
     target_model=$(model_for_profile "$profile" "$agent_name")
     sed -E "s/^model: (opus|sonnet|haiku).*/model: $target_model/" "$src" > "$dst"
+}
+
+# Render an agent file for the active target (Claude model rewrite vs Antigravity translation).
+render_agent_file() {
+    local src="$1" dst="$2" profile="$3"
+    if [[ "$TARGET" == "antigravity" ]]; then
+        python3 "$AGY_TRANSLATE" agent "$src" --model-profile "$profile" > "$dst"
+    else
+        apply_model_rewrite "$src" "$dst" "$profile"
+    fi
+}
+
+# Resolved Antigravity skill name for a command file (plan -> arch-plan to avoid shadowing built-in /plan).
+antigravity_command_name() {
+    local stem
+    stem=$(basename "$1" .md)
+    if [[ "$stem" == "plan" ]]; then
+        echo "arch-plan"
+    else
+        echo "$stem"
+    fi
+}
+
+# Render a command file for the active target (Claude verbatim copy vs Antigravity SKILL.md).
+render_command_file() {
+    local src="$1" dst="$2"
+    if [[ "$TARGET" == "antigravity" ]]; then
+        mkdir -p "$(dirname "$dst")"
+        python3 "$AGY_TRANSLATE" command "$src" > "$dst"
+    else
+        cp "$src" "$dst"
+    fi
 }
 
 # Read persisted profile from settings.json. Echoes empty string if not set.
@@ -1795,6 +1875,8 @@ _playwright_present() {
     npx --no-install playwright-cli --version >/dev/null 2>&1 && return 0
     local settings="$BASE/settings.json"
     [[ -f "$settings" ]] && grep -q '"playwright"' "$settings" 2>/dev/null && return 0
+    local mcp_cfg="$BASE/mcp_config.json"
+    [[ -f "$mcp_cfg" ]] && grep -q '"playwright"' "$mcp_cfg" 2>/dev/null && return 0
     return 1
 }
 
@@ -1862,7 +1944,7 @@ print_preset_manifest() {
     [[ "$SKILLS_ONLY" -eq 1 ]] && echo "    mode:                skills-only (agents/commands/settings layers off)"
     echo "    attribution-fix:     $(_mstate attribution_active)"
     echo "    config-defaults:     $(_mstate config_defaults_active)"
-    echo "    claude-md baseline:  $(_mstate claude_md_active)"
+    echo "    baseline rules:      $(_mstate claude_md_active)"
     echo "    gost persona config: $(_mstate gost_config_active)"
     echo "    gost-validation:     $(_mstate gost_validation_active)"
     echo "    launchers gr/us/dkb: $(_mstate launchers_active)"
@@ -1890,7 +1972,7 @@ preset_codex_downgrade_notice() {
         case "$PRESET" in
             minimum|default|senior|god)
                 warn "Preset '$PRESET' targets Claude Code; under --target antigravity only"
-                warn "  skills/gost-config/gost-validation/stop-sound/launchers apply. Use --preset antigravity-full."
+                warn "  agents/commands/skills/baseline-rule/gost-config/gost-validation/stop-sound/launchers apply. Use --preset antigravity-full."
                 ;;
         esac
     fi
@@ -1909,27 +1991,42 @@ do_install() {
     local count=0
 
     if [[ -n "$AGENTS_DST" ]]; then
-        mkdir -p "$AGENTS_DST"
-        for f in "$AGENTS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            apply_model_rewrite "$f" "$AGENTS_DST/$name" "$MODEL_PROFILE"
-            log "agents/$name"
-            count=$((count + 1))
-        done
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "python3 not found — skipping Antigravity agent translation"
+        else
+            mkdir -p "$AGENTS_DST"
+            for f in "$AGENTS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                render_agent_file "$f" "$AGENTS_DST/$name" "$MODEL_PROFILE"
+                log "agents/$name"
+                count=$((count + 1))
+            done
+        fi
     fi
 
     if [[ -n "$COMMANDS_DST" ]]; then
-        mkdir -p "$COMMANDS_DST"
-        for f in "$COMMANDS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            cp "$f" "$COMMANDS_DST/$name"
-            log "commands/$name"
-            count=$((count + 1))
-        done
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "python3 not found — skipping Antigravity command translation"
+        else
+            mkdir -p "$COMMANDS_DST"
+            for f in "$COMMANDS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                if [[ "$TARGET" == "antigravity" ]]; then
+                    local cname
+                    cname=$(antigravity_command_name "$f")
+                    render_command_file "$f" "$COMMANDS_DST/$cname/SKILL.md"
+                    log "skills/$cname/SKILL.md (from commands/$name)"
+                else
+                    render_command_file "$f" "$COMMANDS_DST/$name"
+                    log "commands/$name"
+                fi
+                count=$((count + 1))
+            done
+        fi
     fi
 
     if [[ -n "$SKILLS_DST" && -d "$SKILLS_SRC" ]]; then
@@ -2063,7 +2160,15 @@ do_uninstall() {
             [[ -f "$f" ]] || continue
             local name
             name=$(basename "$f")
-            if [[ -f "$COMMANDS_DST/$name" ]]; then
+            if [[ "$TARGET" == "antigravity" ]]; then
+                local cname
+                cname=$(antigravity_command_name "$f")
+                if [[ -d "$COMMANDS_DST/$cname" ]]; then
+                    rm -rf "$COMMANDS_DST/$cname"
+                    log "removed skills/$cname/"
+                    count=$((count + 1))
+                fi
+            elif [[ -f "$COMMANDS_DST/$name" ]]; then
                 rm "$COMMANDS_DST/$name"
                 log "removed commands/$name"
                 count=$((count + 1))
@@ -2095,9 +2200,14 @@ do_uninstall() {
     cleanup_legacy_codex_skills
     count=$((count + ${LEGACY_CODEX_CLEANED_COUNT:-0}))
 
-    # Remove directories only if empty
+    # Remove directories only if empty (dedupe when COMMANDS_DST == SKILLS_DST on Antigravity)
+    local seen_dirs=""
     for d in "$AGENTS_DST" "$COMMANDS_DST" "$SKILLS_DST"; do
         [[ -n "$d" && -d "$d" ]] || continue
+        case ":$seen_dirs:" in
+            *":$d:"*) continue ;;
+        esac
+        seen_dirs="${seen_dirs}:$d"
         local label
         label=$(basename "$d")
         if rmdir "$d" 2>/dev/null; then
@@ -2130,11 +2240,19 @@ do_uninstall() {
     do_launchers_remove
 
     # State agentpipe cannot safely auto-reverse (externally installed tools live in
-    # the user's package managers; settings.json env/hooks may be user-merged).
+    # the user's package managers; user-edited rule/settings files are preserved).
     echo ""
     info "Left in place (remove manually if you no longer want them):"
-    info "  settings.json keys (effortLevel=xhigh, env, sound, gost-validation hooks) — edit ~/.claude/settings.json"
-    info "  caveman    — see github.com/JuliusBrussee/caveman for removal"
+    if [[ "$TARGET" == "claude" ]]; then
+        info "  settings.json keys (effortLevel=xhigh, env, sound, gost-validation hooks) — edit $BASE/settings.json"
+        info "  CLAUDE.md baseline — $BASE/CLAUDE.md (user-owned once created)"
+        info "  caveman    — see github.com/JuliusBrussee/caveman for removal"
+    elif [[ "$TARGET" == "antigravity" ]]; then
+        info "  baseline rule — $BASE/rules/agentpipe-baseline.md (user-owned once created)"
+        info "  doc2kb MCP (if installed) — run 'dkb mcp uninstall --client antigravity' or edit $BASE/mcp_config.json"
+    elif [[ "$TARGET" == "codex" ]]; then
+        info "  Codex Stop sound hook (if installed) — run 'bash install.sh --target codex --clean-sound-hooks'"
+    fi
     info "  gh         — your package manager (brew uninstall gh / apt remove gh / …)"
     info "  @playwright/cli — npm uninstall -g @playwright/cli"
     info "  MinerU tier (doc2kb) — delete the doc2kb venv under your agentpipe state dir"
@@ -2150,43 +2268,69 @@ do_dry() {
 
     if [[ -n "$AGENTS_DST" ]]; then
         echo "Agents (model-profile: $MODEL_PROFILE):"
-        local tmp
-        tmp=$(mktemp)
-        for f in "$AGENTS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            apply_model_rewrite "$f" "$tmp" "$MODEL_PROFILE"
-            if [[ -f "$AGENTS_DST/$name" ]]; then
-                if diff -q "$tmp" "$AGENTS_DST/$name" >/dev/null 2>&1; then
-                    echo "  = $name (identical)"
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "  ! python3 not found — would skip Antigravity agent translation"
+        else
+            local tmp
+            tmp=$(mktemp)
+            for f in "$AGENTS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                render_agent_file "$f" "$tmp" "$MODEL_PROFILE"
+                if [[ -f "$AGENTS_DST/$name" ]]; then
+                    if diff -q "$tmp" "$AGENTS_DST/$name" >/dev/null 2>&1; then
+                        echo "  = $name (identical)"
+                    else
+                        warn "  ~ $name (CHANGED)"
+                    fi
                 else
-                    warn "  ~ $name (CHANGED)"
+                    info "  + $name (NEW)"
                 fi
-            else
-                info "  + $name (NEW)"
-            fi
-        done
-        rm -f "$tmp"
+            done
+            rm -f "$tmp"
+        fi
         echo ""
     fi
 
     if [[ -n "$COMMANDS_DST" ]]; then
-        echo "Commands:"
-        for f in "$COMMANDS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            if [[ -f "$COMMANDS_DST/$name" ]]; then
-                if diff -q "$f" "$COMMANDS_DST/$name" >/dev/null 2>&1; then
-                    echo "  = $name (identical)"
+        if [[ "$TARGET" == "antigravity" ]]; then
+            echo "Commands (as Antigravity /<name> skills in $COMMANDS_DST):"
+        else
+            echo "Commands:"
+        fi
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "  ! python3 not found — would skip Antigravity command translation"
+        else
+            local tmp
+            tmp=$(mktemp)
+            for f in "$COMMANDS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name dst label
+                name=$(basename "$f")
+                if [[ "$TARGET" == "antigravity" ]]; then
+                    local cname
+                    cname=$(antigravity_command_name "$f")
+                    dst="$COMMANDS_DST/$cname/SKILL.md"
+                    label="$cname/SKILL.md (from $name)"
+                    render_command_file "$f" "$tmp"
                 else
-                    warn "  ~ $name (CHANGED)"
+                    dst="$COMMANDS_DST/$name"
+                    label="$name"
+                    cp "$f" "$tmp"
                 fi
-            else
-                info "  + $name (NEW)"
-            fi
-        done
+                if [[ -f "$dst" ]]; then
+                    if diff -q "$tmp" "$dst" >/dev/null 2>&1; then
+                        echo "  = $label (identical)"
+                    else
+                        warn "  ~ $label (CHANGED)"
+                    fi
+                else
+                    info "  + $label (NEW)"
+                fi
+            done
+            rm -f "$tmp"
+        fi
         echo ""
     fi
 
@@ -2238,45 +2382,67 @@ do_diff() {
     local has_diff=0
 
     if [[ -n "$AGENTS_DST" ]]; then
-        local tmp
-        tmp=$(mktemp)
-        for f in "$AGENTS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            apply_model_rewrite "$f" "$tmp" "$MODEL_PROFILE"
-            if [[ -f "$AGENTS_DST/$name" ]]; then
-                if ! diff -q "$tmp" "$AGENTS_DST/$name" >/dev/null 2>&1; then
-                    echo ""
-                    warn "agents/$name differs (profile: $MODEL_PROFILE):"
-                    diff --color=auto -u "$AGENTS_DST/$name" "$tmp" || true
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "python3 not found — skipping Antigravity agent diff"
+        else
+            local tmp
+            tmp=$(mktemp)
+            for f in "$AGENTS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                render_agent_file "$f" "$tmp" "$MODEL_PROFILE"
+                if [[ -f "$AGENTS_DST/$name" ]]; then
+                    if ! diff -q "$tmp" "$AGENTS_DST/$name" >/dev/null 2>&1; then
+                        echo ""
+                        warn "agents/$name differs (profile: $MODEL_PROFILE):"
+                        diff --color=auto -u "$AGENTS_DST/$name" "$tmp" || true
+                        has_diff=1
+                    fi
+                else
+                    warn "agents/$name — not installed"
                     has_diff=1
                 fi
-            else
-                warn "agents/$name — not installed"
-                has_diff=1
-            fi
-        done
-        rm -f "$tmp"
+            done
+            rm -f "$tmp"
+        fi
     fi
 
     if [[ -n "$COMMANDS_DST" ]]; then
-        for f in "$COMMANDS_SRC"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            if [[ -f "$COMMANDS_DST/$name" ]]; then
-                if ! diff -q "$f" "$COMMANDS_DST/$name" >/dev/null 2>&1; then
-                    echo ""
-                    warn "commands/$name differs:"
-                    diff --color=auto -u "$COMMANDS_DST/$name" "$f" || true
+        if [[ "$TARGET" == "antigravity" ]] && ! command -v python3 >/dev/null 2>&1; then
+            warn "python3 not found — skipping Antigravity command diff"
+        else
+            local tmp
+            tmp=$(mktemp)
+            for f in "$COMMANDS_SRC"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name dst label
+                name=$(basename "$f")
+                if [[ "$TARGET" == "antigravity" ]]; then
+                    local cname
+                    cname=$(antigravity_command_name "$f")
+                    dst="$COMMANDS_DST/$cname/SKILL.md"
+                    label="skills/$cname/SKILL.md"
+                    render_command_file "$f" "$tmp"
+                else
+                    dst="$COMMANDS_DST/$name"
+                    label="commands/$name"
+                    cp "$f" "$tmp"
+                fi
+                if [[ -f "$dst" ]]; then
+                    if ! diff -q "$tmp" "$dst" >/dev/null 2>&1; then
+                        echo ""
+                        warn "$label differs:"
+                        diff --color=auto -u "$dst" "$tmp" || true
+                        has_diff=1
+                    fi
+                else
+                    warn "$label — not installed"
                     has_diff=1
                 fi
-            else
-                warn "commands/$name — not installed"
-                has_diff=1
-            fi
-        done
+            done
+            rm -f "$tmp"
+        fi
     fi
 
     if [[ -n "$SKILLS_DST" && -d "$SKILLS_SRC" ]]; then
@@ -2313,34 +2479,40 @@ do_pull() {
     info "Pulling installed versions back to repo (target: $TARGET)"
     local count=0
 
-    if [[ -n "$AGENTS_DST" && -d "$AGENTS_DST" ]]; then
-        # Strip user-side profile rewrite back to canonical mixed defaults so the
-        # repo source-of-truth never gets contaminated (e.g. all-opus user pulls
-        # → canonical opus-for-architect/security, sonnet-for-the-rest).
-        local stripped=0
-        for f in "$AGENTS_DST"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            apply_model_rewrite "$f" "$AGENTS_SRC/$name" "mixed"
-            log "agents/$name ← installed"
-            count=$((count + 1))
-            stripped=1
-        done
-        if [[ "$stripped" -eq 1 && "$MODEL_PROFILE" != "mixed" ]]; then
-            info "pulled back to canonical mixed defaults — installed profile was $MODEL_PROFILE"
+    if [[ "$TARGET" == "antigravity" ]]; then
+        if [[ -n "$AGENTS_DST" || -n "$COMMANDS_DST" ]]; then
+            info "skipping translated Antigravity agents/commands on --pull (edit repo agents/*.md and commands/*.md directly)"
         fi
-    fi
+    else
+        if [[ -n "$AGENTS_DST" && -d "$AGENTS_DST" ]]; then
+            # Strip user-side profile rewrite back to canonical mixed defaults so the
+            # repo source-of-truth never gets contaminated (e.g. all-opus user pulls
+            # → canonical opus-for-architect/security, sonnet-for-the-rest).
+            local stripped=0
+            for f in "$AGENTS_DST"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                apply_model_rewrite "$f" "$AGENTS_SRC/$name" "mixed"
+                log "agents/$name ← installed"
+                count=$((count + 1))
+                stripped=1
+            done
+            if [[ "$stripped" -eq 1 && "$MODEL_PROFILE" != "mixed" ]]; then
+                info "pulled back to canonical mixed defaults — installed profile was $MODEL_PROFILE"
+            fi
+        fi
 
-    if [[ -n "$COMMANDS_DST" && -d "$COMMANDS_DST" ]]; then
-        for f in "$COMMANDS_DST"/*.md; do
-            [[ -f "$f" ]] || continue
-            local name
-            name=$(basename "$f")
-            cp "$f" "$COMMANDS_SRC/$name"
-            log "commands/$name ← installed"
-            count=$((count + 1))
-        done
+        if [[ -n "$COMMANDS_DST" && -d "$COMMANDS_DST" ]]; then
+            for f in "$COMMANDS_DST"/*.md; do
+                [[ -f "$f" ]] || continue
+                local name
+                name=$(basename "$f")
+                cp "$f" "$COMMANDS_SRC/$name"
+                log "commands/$name ← installed"
+                count=$((count + 1))
+            done
+        fi
     fi
 
     if [[ -n "$SKILLS_DST" && -d "$SKILLS_DST" && -d "$SKILLS_SRC" ]]; then

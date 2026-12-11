@@ -59,7 +59,7 @@ NOT for:
 - single-paper summarization → use Anthropic's `pdf` skill
 - generating new papers/code from a topic → use `gost-report` (RU) / your own writing
 - code documentation → use `repomix` / `gitingest`
-- general web research without academic grounding → use `WebSearch` / `WebFetch` directly
+- general web research without academic grounding → use web search (`WebSearch` / `WebFetch` / `search_web`) directly
 
 ## Canonical invocation
 
@@ -138,7 +138,7 @@ v2 introduces profile-routed pipelines. The `academic` profile (default) is the 
 - ✅ `"rust async runtime"`, `"pdf table extraction python"`, `"BFG git secrets"`, `redis`
 - ❌ `"what are the best practices for safely cleaning up a git repository and removing stale artifacts"` → returns ~zero hits; these APIs don't do sentence-level semantic search, and the output is a library-comparison matrix, not a how-to.
 
-So reach for `dev` when the question is **"which library/tool for X"**. For how-to / best-practice questions, use a few keywords, the `docs` profile against known doc roots, or plain `WebSearch` / `WebFetch`. The `auto` classifier can still mis-route a long prose query to `dev`; pass `--profile` explicitly (or shorten the query) when you know you want tool discovery.
+So reach for `dev` when the question is **"which library/tool for X"**. For how-to / best-practice questions, use a few keywords, the `docs` profile against known doc roots, or plain web search (`WebSearch` / `WebFetch` / `search_web`). The `auto` classifier can still mis-route a long prose query to `dev`; pass `--profile` explicitly (or shorten the query) when you know you want tool discovery.
 
 **Routing logic**: `ultrasearch.py` resolves `--profile`:
 - omitted / `academic` / legacy `fast|full` → v1 `_pipeline()` (academic)

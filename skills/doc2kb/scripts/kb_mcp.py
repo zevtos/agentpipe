@@ -141,10 +141,10 @@ def _root() -> Path:
 
 def _is_broad_implicit_root(root: Path) -> bool:
     """True when no DOC2KB_ROOT was set and the process cwd is a global dir
-    ($HOME, filesystem root, or ~/.gemini/config) rather than a project folder.
-    Global MCP hosts (like Antigravity) often spawn servers from $HOME or
-    ~/.gemini/config; scanning all of $HOME on initialize wastes time and pulls
-    unrelated KBs from across the disk."""
+    ($HOME, filesystem root, or anywhere under ~/.gemini / GEMINI_CONFIG_DIR)
+    rather than a project folder. Global MCP hosts (like Antigravity) often
+    spawn servers from $HOME, ~/.gemini/config, or ~/.gemini/antigravity;
+    scanning those on initialize wastes time and pulls unrelated files."""
     if os.environ.get("DOC2KB_ROOT"):
         return False
     if root.parent == root:  # filesystem root ("/" or "C:\\")
@@ -155,12 +155,16 @@ def _is_broad_implicit_root(root: Path) -> bool:
         return False
     if root == home:
         return True
-    gemini_cfg = Path(os.environ.get("GEMINI_CONFIG_DIR") or (home / ".gemini" / "config")).expanduser()
-    try:
-        if root == gemini_cfg.resolve():
+    global_roots = [home / ".gemini"]
+    if os.environ.get("GEMINI_CONFIG_DIR"):
+        global_roots.append(Path(os.environ["GEMINI_CONFIG_DIR"]).expanduser())
+    for g in global_roots:
+        try:
+            resolved = g.resolve()
+        except OSError:
+            continue
+        if root == resolved or resolved in root.parents:
             return True
-    except OSError:
-        pass
     return False
 
 
@@ -214,6 +218,10 @@ def instructions() -> str:
     except Exception:
         kbs = []
     if not kbs:
+        if _is_broad_implicit_root(root):
+            return ("doc2kb: MCP server started from a global directory (not scanned). "
+                    "Pass your workspace or KB folder path in `kb` (for `search`) or "
+                    "`path` (for `list`), or register permanent KBs via `DOC2KB_KBS`.")
         return ("doc2kb: no knowledge base under this session's directory. `search` and "
                 "`list` take a path (`kb` / `path`) to one elsewhere.")
     lines = [f"doc2kb knowledge bases (document corpora with a search index) under {root}:"]
@@ -252,6 +260,9 @@ def call_search(args: dict[str, Any]) -> tuple[str, bool]:
         return "search needs `queries`: a list of 1-8 keyword queries.", True
     root, kbs = _scope(args.get("kb"))
     if not kbs:
+        if not args.get("kb") and _is_broad_implicit_root(root):
+            return (f"MCP server started from global directory {root} (auto-discovery skipped). "
+                    "Pass your workspace or KB path in `kb` (or call `list(path=...)` first)."), True
         where = f"matching {args['kb']!r}" if args.get("kb") else f"under {root}"
         return (f"no doc2kb knowledge base {where}. `list` shows what is there; `kb` "
                 f"takes an absolute path to a KB or to a folder of KBs."), True

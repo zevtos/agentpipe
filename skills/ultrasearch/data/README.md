@@ -19,7 +19,7 @@ STATE="${ULTRASEARCH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agentpipe/ultras
 
 ## Persistence guarantee (ADR-008)
 
-The corpus lives in a global state dir **outside** the installed code, keyed by skill name. Reinstall, update, and multi-target installs **never** touch it — the installer only ever replaces `~/.claude/skills/ultrasearch/` (code). On first run after upgrading from the legacy in-code layout, `ensure_env.py` **moves** any old `~/.claude/skills/ultrasearch/data/corpus.db` to `$STATE` (move, never rebuild). Supersedes ADR-007, which kept the corpus inside the code dir where reinstall actually wiped it.
+The corpus lives in a global state dir **outside** the installed code, keyed by skill name. Reinstall, update, and multi-target installs **never** touch it — the installer only ever replaces `<skill_dir>` (`~/.claude/skills/ultrasearch/`, `~/.gemini/config/skills/ultrasearch/`, or `~/.codex/skills/ultrasearch/`). On first run after upgrading from the legacy in-code layout, `ensure_env.py` **moves** any old `<skill_dir>/data/corpus.db` to `$STATE` (move, never rebuild). Supersedes ADR-007, which kept the corpus inside the code dir where reinstall actually wiped it.
 
 ## Backup
 

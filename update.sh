@@ -4,8 +4,9 @@
 #
 # Usage:
 #   bash update.sh                          # git pull --ff-only, then install for Claude Code
+#   bash update.sh --target antigravity     # update for Antigravity
 #   bash update.sh --target codex           # update for Codex CLI
-#   bash update.sh --no-claude-md           # skip baseline CLAUDE.md install on update
+#   bash update.sh --no-claude-md           # skip baseline rules install on update
 #   bash update.sh --with-sound-hooks       # opt-in: Stop sound hook only during update
 #   bash update.sh --with-notification-sound  # opt-in: Claude Notification sound hook only during update
 

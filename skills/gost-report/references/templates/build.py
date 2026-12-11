@@ -9,7 +9,7 @@
     output .docx — <project>/docs/report.docx
 
 Project root детектится обходом вверх до первого маркера:
-.git → Makefile → pyproject.toml → .gost-report → .claude.
+.git → Makefile → pyproject.toml → .gost-report → .agents → .claude.
 
 ФИО/группа/преподаватель/год берутся из ~/.config/gost-report/config (либо
 из переменных окружения GOST_REPORT_*). Если хочется захардкодить — передай

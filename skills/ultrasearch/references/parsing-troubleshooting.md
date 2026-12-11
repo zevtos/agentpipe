@@ -56,7 +56,7 @@ If you want OCR for scanned PDFs, use `doc2kb` (which has a marker/docling tier)
 
 Symptom: a markdown table whose cells contain runs of `single-char + <br> + single-char + <br>…`. This is `pymupdf4llm` collapsing positioned math (subscripts, fraction bars, primes) into an orphan-fragment table.
 
-A warning is emitted but the (broken) text is kept. The docling fallback re-parses the affected pages (ships — unless `--no-docling`), handling positioned math correctly. Workaround if docling is disabled: skip the offending paper or read it via Claude's `Read` tool, which renders the PDF visually.
+A warning is emitted but the (broken) text is kept. The docling fallback re-parses the affected pages (ships — unless `--no-docling`), handling positioned math correctly. Workaround if docling is disabled: skip the offending paper or read it via your agent's file-reading tool (`Read` / `read_file`), which renders the PDF visually.
 
 ### `dropped_pictures:N`
 
@@ -70,10 +70,10 @@ The placeholders are stripped and a warning surfaces if the per-page density cro
 
 ### `pymupdf4llm not importable`
 
-Bootstrap failure. Run:
+Bootstrap failure. Run (where `<skill_dir>` is `~/.claude/skills/ultrasearch`, `~/.gemini/config/skills/ultrasearch`, or `~/.codex/skills/ultrasearch`):
 
 ```bash
-python3 ~/.claude/skills/ultrasearch/scripts/ensure_env.py
+python3 <skill_dir>/scripts/ensure_env.py
 ```
 
 If it still fails, delete the venv in the global state dir

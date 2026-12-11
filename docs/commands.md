@@ -1,6 +1,8 @@
 # Commands Reference
 
-Commands are orchestration pipelines that coordinate agents to complete complex workflows. Use them as `/command-name` in Claude Code.
+Commands are orchestration pipelines that coordinate agents to complete complex workflows. Use them as `/command-name` in Claude Code or Google Antigravity.
+
+> **Antigravity note:** `--target antigravity` installs each command as a user-invoked skill (`~/.gemini/config/skills/<name>/SKILL.md` with `disable-model-invocation: true`), translating Claude-specific `@CLAUDE.md` / `` !`...` `` / `subagent_type` syntax at copy time. To avoid shadowing Antigravity's built-in `/plan` command, `commands/plan.md` is installed as `/arch-plan`.
 
 ---
 
@@ -52,10 +54,10 @@ Best for: when you're unsure what to work on next.
 
 ---
 
-### `/plan` — Architecture Planning
+### `/plan` (`/arch-plan` in Antigravity) — Architecture Planning
 > Design-only planning for a feature or system change.
 
-**Usage**: `/plan <what to plan>`
+**Usage**: `/plan <what to plan>` (or `/arch-plan <what to plan>` in Antigravity, where `/plan` is a built-in command)
 
 Runs the **architect agent** (mandatory) to produce:
 - Component diagram of affected modules

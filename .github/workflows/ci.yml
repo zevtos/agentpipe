@@ -20,11 +20,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Validate skill descriptions (Codex 1024-byte cap)
+      - name: Validate skills (Codex 1024-byte description + Antigravity size limits)
         run: python3 scripts/validate-skills.py
 
       - name: Validate repo consistency (docs-vs-disk + frontmatter + installer parity)
         run: python3 scripts/validate-repo.py
 
-      - name: Shell-syntax check install.sh
-        run: bash -n install.sh
+      - name: Shell-syntax check install.sh and update.sh
+        run: |
+          bash -n install.sh
+          bash -n update.sh

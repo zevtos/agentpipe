@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Validate skills/*/SKILL.md frontmatter for Codex compatibility.
+"""Validate skills/*/SKILL.md frontmatter and size limits for Codex and Antigravity.
 
-Two failure modes, both silent at load time and both hard to debug after the fact,
-so this validator fails fast in CI and in the pre-commit hook at
-scripts/git-hooks/pre-commit:
+Failure modes enforced in CI and scripts/git-hooks/pre-commit:
 
   1. Description over Codex's 1024 UTF-8 byte limit (not characters). Codex CLI
      rejects oversized descriptions and skips the skill.
   2. YAML-hostile unquoted description. Codex parses frontmatter with a strict
      YAML loader (Ruby Psych); a plain (unquoted) scalar containing ": "
      (colon-space) or " #" (space-hash) is misparsed as a mapping/comment and
-     the skill is dropped — while Claude Code's lenient parser accepts it, so
-     the breakage is Codex-only and invisible locally. Fix: wrap the value in
-     single quotes (double any inner ' as ''). See skills/doc2kb, skills/ultrasearch.
+     the skill is dropped — while Claude Code's lenient parser accepts it.
+     Fix: wrap the value in single quotes (double any inner ' as '').
+  3. Antigravity file read ceiling: total SKILL.md size > 46,080 UTF-8 bytes
+     (45 KiB) or > 800 lines causes Antigravity's file reader to truncate the
+     tail of SKILL.md on first load. (FAIL)
+  4. Antigravity preloaded body ceiling: Markdown body after frontmatter
+     > 24,000 UTF-8 bytes is truncated when preloaded / triggers
+     `agy plugin validate` warnings. Split deep reference material into
+     `references/*.md` (progressive disclosure). (WARN)
 
 Exit codes:
-    0  every SKILL.md is within the limit and YAML-safe
-    1  at least one SKILL.md is over the limit or has a YAML-hostile description
+    0  every SKILL.md passes all hard checks (warnings do not fail)
+    1  at least one SKILL.md fails a hard check (description or 46 KiB/800-line cap)
     2  a SKILL.md is malformed (missing frontmatter or description)
 """
 from __future__ import annotations
@@ -26,6 +30,9 @@ import sys
 from pathlib import Path
 
 MAX_BYTES = 1024
+MAX_FILE_BYTES = 46080
+MAX_FILE_LINES = 800
+WARN_BODY_BYTES = 24000
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = ROOT / "skills"
 
@@ -53,14 +60,19 @@ def yaml_unsafe_reason(value: str) -> str | None:
     )
 
 
-def extract_description(path: Path) -> str | None:
+def parse_skill(path: Path) -> tuple[str | None, int, int, int]:
+    """Return (description, total_bytes, body_bytes, line_count)."""
     text = path.read_text(encoding="utf-8")
+    total_bytes = len(text.encode("utf-8"))
+    line_count = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
     fm = FRONTMATTER_RE.match(text)
     if not fm:
-        return None
+        return None, total_bytes, total_bytes, line_count
+    body = text[fm.end():]
+    body_bytes = len(body.encode("utf-8"))
     dm = DESCRIPTION_RE.search(fm.group(1))
     if not dm:
-        return None
+        return None, total_bytes, body_bytes, line_count
     value = dm.group(1).strip()
     if value.startswith(("|", ">")):
         sys.stderr.write(
@@ -68,7 +80,7 @@ def extract_description(path: Path) -> str | None:
             "is not supported by this validator.\n"
         )
         sys.exit(2)
-    return value
+    return value, total_bytes, body_bytes, line_count
 
 
 def main(argv: list[str]) -> int:
@@ -81,27 +93,54 @@ def main(argv: list[str]) -> int:
 
     failed = 0
     for path in paths:
-        desc = extract_description(path)
+        desc, total_bytes, body_bytes, line_count = parse_skill(path)
+        rel = path.relative_to(ROOT) if path.is_absolute() else path
         if desc is None:
-            sys.stderr.write(f"ERROR {path}: no YAML frontmatter or description\n")
+            sys.stderr.write(f"ERROR {rel}: no YAML frontmatter or description\n")
             failed += 1
             continue
         size = len(desc.encode("utf-8"))
         unsafe = yaml_unsafe_reason(desc)
-        status = "OK  " if size <= MAX_BYTES and unsafe is None else "FAIL"
-        rel = path.relative_to(ROOT) if path.is_absolute() else path
-        print(f"{status} {rel}: {size} bytes (limit {MAX_BYTES})")
+        over_file = total_bytes > MAX_FILE_BYTES or line_count > MAX_FILE_LINES
+        over_body = body_bytes > WARN_BODY_BYTES
+        hard_fail = size > MAX_BYTES or unsafe is not None or over_file
+        status = "FAIL" if hard_fail else ("WARN" if over_body else "OK  ")
+        print(
+            f"{status} {rel}: desc {size}/{MAX_BYTES} B, "
+            f"body {body_bytes}/{WARN_BODY_BYTES} B, "
+            f"file {total_bytes}/{MAX_FILE_BYTES} B ({line_count} lines)"
+        )
         if size > MAX_BYTES:
             failed += 1
         if unsafe is not None:
             sys.stderr.write(f"ERROR {rel}: {unsafe}\n")
             failed += 1
+        if total_bytes > MAX_FILE_BYTES:
+            sys.stderr.write(
+                f"ERROR {rel}: total size {total_bytes} B exceeds Antigravity's "
+                f"{MAX_FILE_BYTES}-byte per-read ceiling. Split deep sections into "
+                "references/*.md.\n"
+            )
+            failed += 1
+        if line_count > MAX_FILE_LINES:
+            sys.stderr.write(
+                f"ERROR {rel}: {line_count} lines exceeds Antigravity's "
+                f"{MAX_FILE_LINES}-line per-read ceiling. Split deep sections into "
+                "references/*.md.\n"
+            )
+            failed += 1
+        if over_body and not over_file:
+            sys.stderr.write(
+                f"WARN {rel}: body {body_bytes} B exceeds Antigravity's "
+                f"{WARN_BODY_BYTES}-byte preloaded ceiling; consider moving detail "
+                "to references/*.md.\n"
+            )
 
     if failed:
         sys.stderr.write(
-            f"\n{failed} skill description issue(s) (over the {MAX_BYTES}-byte limit "
-            "and/or YAML-hostile). Codex CLI will silently skip the affected skills "
-            "at load time. Shorten the description and/or quote it as flagged above.\n"
+            f"\n{failed} skill validation issue(s) detected. Fix the description "
+            f"({MAX_BYTES} B / YAML-safe) and/or SKILL.md size ({MAX_FILE_BYTES} B / "
+            f"{MAX_FILE_LINES} lines) violations flagged above.\n"
         )
         return 1
     return 0
