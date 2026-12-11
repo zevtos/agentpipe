@@ -25,6 +25,10 @@ What it covers:
   title_docx  — a .docx blank: fields split across runs, logo copied, no FAIL.
   validator   — MBI rules: «–» passes, «—» and « - » fail; WARN checks fire.
   continuation— with LibreOffice + poppler: long table gets «Продолжение таблицы N».
+  toc_prefill — TOC field result filled: hyperlinked entries h1–h3 (toc=False and
+                appendix handled), `_Toc` bookmarks, built-in «toc N» styles; page
+                numbers from the LibreOffice layout when it is installed.
+  list_indent — list_indent_cm moves numbers/bullets/letters and nested levels.
 
 Exit codes: 0 all passed, 1 a test failed, 2 python-docx missing.
 """
@@ -425,6 +429,91 @@ def test_continuation():
     assert not [v for v in V.validate_docx(out) if v.tier == V.TIER_FAIL]
 
 
+def _have_layout() -> bool:
+    return bool(shutil.which("pdftotext") and (shutil.which("soffice") or os.environ.get(
+        "GOST_REPORT_SOFFICE") or Path("/Applications/LibreOffice.app").exists()))
+
+
+def _toc_doc(name: str, layout: bool):
+    r = G.Report(title_page=False, profile=G.load_profile("gost", toc_prefill=True),
+                 project_root=_TMP)
+    r.h1("Реферат", toc=False)
+    r.text("Вне оглавления.")
+    r.toc()
+    r.h1("Введение")
+    r.text("Текст.")
+    r.h1("1 Анализ")
+    r.h2("1.1 Процесс")
+    r.h3("1.1.1 Этап")
+    r.h2("1.2 Скрытый", toc=False)
+    r.appendix("Форма журнала", "справочное")
+    return r.save(_TMP / name, layout=layout)
+
+
+def test_toc_prefill():
+    out = _toc_doc("toc.docx", layout=False)
+    doc = _xml(out)
+    styles_xml = _xml(out, "word/styles.xml")
+    assert "Оглавление будет сформировано" not in doc, "placeholder replaced"
+    assert doc.count(' TOC \\o "1-3" \\h \\z \\u ') == 1
+    assert doc.count('w:fldCharType="begin"') == doc.count('w:fldCharType="end"')
+    entries = re.findall(r'<w:p><w:pPr><w:pStyle w:val="TOC(\d)"/>.*?</w:p>', doc, re.S)
+    assert entries == ["1", "1", "2", "3", "1"], entries
+    texts = [re.sub(r"<[^>]+>", "", t) for t in re.findall(
+        r'<w:hyperlink w:anchor="_Toc\d+"[^>]*>(.*?)</w:hyperlink>', doc, re.S)]
+    assert texts == ["ВВЕДЕНИЕ", "1 АНАЛИЗ", "1.1 Процесс", "1.1.1 Этап",
+                     "ПРИЛОЖЕНИЕ А (справочное) Форма журнала"], texts
+    assert "PAGEREF" not in doc, "no page numbers without the layout pass"
+    anchors = re.findall(r'w:anchor="(_Toc\d+)"', doc)
+    marks = re.findall(r'<w:bookmarkStart w:id="\d+" w:name="(_Toc\d+)"/>', doc)
+    assert anchors == marks and len(set(marks)) == 5, (anchors, marks)
+    for level, left in ((1, "0"), (2, "240"), (3, "480")):
+        st = _style(styles_xml, f"TOC{level}")
+        assert f'<w:name w:val="toc {level}"/>' in st and f'w:left="{left}"' in st
+        assert "customStyle" not in st, "Word's built-in toc style"
+    assert '<w:updateFields w:val="true"/>' in _xml(out, "word/settings.xml")
+    assert not [v for v in V.validate_docx(out) if v.tier == V.TIER_FAIL]
+
+    plain = G.Report(title_page=False, profile="gost", project_root=_TMP)
+    plain.toc()
+    plain.h1("Введение")
+    doc = _xml(plain.save(_TMP / "toc-off.docx", layout=False))
+    assert "Оглавление будет сформировано" in doc and "_Toc" not in doc, "default unchanged"
+
+    if not _have_layout():
+        print("      (skip page numbers: no LibreOffice / pdftotext)")
+        return
+    doc = _xml(_toc_doc("toc-pages.docx", layout=True))
+    numbers = re.findall(r'PAGEREF (_Toc\d+) \\h </w:instrText>.*?<w:t>(\d+)</w:t>', doc, re.S)
+    # Реферат 1, оглавление 2, далее каждый h1 с новой страницы.
+    assert [n for _, n in numbers] == ["3", "4", "4", "4", "5"], numbers
+
+
+def test_list_indent():
+    r = G.Report(title_page=False, profile=G.load_profile("gost", list_indent_cm=0.635),
+                 project_root=_TMP)
+    r.numbered(["раз", ("два", ["вложенный"])])
+    r.bullet(["первый"])
+    r.lettered(["требования"])
+    out = r.save(_TMP / "list-indent.docx", layout=False)
+    numbering = _xml(out, "word/numbering.xml")
+    doc = _xml(out)
+    lvl = re.findall(r'<w:abstractNum w:abstractNumId="6\d".*?</w:abstractNum>', numbering, re.S)
+    assert len(lvl) == 2 and all('<w:tab w:val="num" w:pos="720"/>' in a
+                                 and '<w:ind w:left="720" w:hanging="360"/>' in a
+                                 for a in lvl), lvl
+    assert '<w:ind w:left="1080" w:hanging="360"/>' in doc, "nested level shifted too"
+    assert re.search(r'<w:ind w:left="720" w:hanging="360"/>(?:(?!</w:p>).)*<w:t>а\)</w:t>',
+                     doc, re.S), "lettered marker on the same indent"
+    try:
+        G.Report(title_page=False, profile=G.load_profile("gost", list_indent_cm=-1),
+                 project_root=_TMP)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative list_indent_cm must raise")
+
+
 def main() -> int:
     global IMG
     os.environ["GOST_REPORT_CONFIG"] = str(_TMP / "absent.env")
@@ -445,6 +534,10 @@ def main() -> int:
     check("title_docx: blank with split fields and logo", test_title_docx)
     check("validator: MBI dash rules and profile WARN checks", test_validator_rules)
     check("continuation: «Продолжение таблицы N» via LibreOffice", test_continuation)
+    check("toc_prefill: entries, bookmarks, toc styles, page numbers via LibreOffice",
+          test_toc_prefill)
+    check("list_indent_cm: number off the margin, nested and lettered follow",
+          test_list_indent)
 
     total = _PASSED + len(_FAILURES)
     if _FAILURES:

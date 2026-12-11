@@ -162,6 +162,8 @@ FIELD_DOCS: Dict[str, Dict[str, Tuple[str, str]]] = {
         "lettered_format": ("lettered", "формат буквы r.lettered: \"{letter})\""),
         "list_letters": ("letters", "алфавит r.lettered (без ё з й о ч ъ ы ь)"),
         "list_nested_indent_cm": ("nested_indent_cm", "доп. отступ вложенного уровня, см"),
+        "list_indent_cm": ("indent_cm", "hanging: номер/маркер от поля, см (текст на 0,635 "
+                                        "дальше); 0.635 — как в Word"),
     },
     "formula": {
         "formula_space_pt": ("space_pt", "интервал до и после формулы, пт (по умолч. block_space_pt)"),
@@ -206,6 +208,11 @@ FIELD_DOCS: Dict[str, Dict[str, Tuple[str, str]]] = {
         "appendix_label": ("label", "«ПРИЛОЖЕНИЕ»"),
         "appendix_letters": ("letters", "буквы приложений (без Ё З Й О Ч Ъ Ы Ь)"),
         "appendix_font_size": ("font_size", "кегль текста приложений"),
+    },
+    "toc": {
+        "toc_prefill": ("prefill", "оглавление готовым текстом: строки h1–h3 с номерами "
+                                   "страниц из вёрстки LibreOffice (без него — без номеров); "
+                                   "видно без обновления полей"),
     },
     "title": {
         "title_margin_left": ("margin_left", "поля титульного листа, мм"),

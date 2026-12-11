@@ -135,6 +135,11 @@ class UniversityProfile:
     # Заголовок оглавления — ГОСТ 7.32-2017 предписывает «СОДЕРЖАНИЕ»,
     # но многие вузы (ИТМО) используют «ОГЛАВЛЕНИЕ».
     toc_title: str = "СОДЕРЖАНИЕ"
+    # Оглавление готовым текстом: r.save() пишет строки заголовков h1–h3 в
+    # результат поля TOC (гиперссылки, точки, номера страниц из вёрстки
+    # LibreOffice). Иначе Word на телефоне, Pages и LibreOffice показывают
+    # заглушку, пока поле не обновят.
+    toc_prefill: bool = False
     # Поля титульника, относящиеся к вузу — fallback'и для TitleConfig
     ministry: str = "Министерство науки и высшего образования Российской Федерации"
     university_full: str = ""
@@ -261,6 +266,9 @@ class UniversityProfile:
     lettered_format: str = "{letter})"
     list_letters: str = "абвгдежиклмнпрстуфхцшщэюя"  # без ё з й о ч ъ ы ь
     list_nested_indent_cm: float = 0       # доп. отступ вложенного уровня
+    # hanging: номер/маркер на этом расстоянии от поля, текст на 0,635 см
+    # дальше. 0 — номер у поля; 0.635 — как в Word (номер 0,63, текст 1,27 см).
+    list_indent_cm: float = 0
     # --- Формулы ---
     formula_where_indent: bool = False     # «где …» с абзацного отступа
     # --- Примечания и примеры ---
@@ -1131,6 +1139,9 @@ def _validate_profile(profile: "UniversityProfile") -> None:
             f"есть: {', '.join(CHECK_NAMES)} или 'all'.")
     if not profile.dash.strip():
         raise ValueError("UniversityProfile.dash: пустое тире")
+    if profile.list_indent_cm < 0:
+        raise ValueError("UniversityProfile.list_indent_cm: отступ списка не может "
+                         "быть отрицательным")
     if not profile.list_letters or not profile.appendix_letters:
         raise ValueError("UniversityProfile: пустой list_letters / appendix_letters")
 
@@ -1270,6 +1281,10 @@ class Report:
         self._labels: Dict[str, str] = {}
         self._abstract_ids: Dict[str, str] = {}
         self._continuation: List[Any] = []
+        # toc_prefill: абзац поля TOC, абзацы его записей, абзацы заголовков.
+        self._toc_field = None
+        self._toc_entries: List[Any] = []
+        self._toc_heads: List[Any] = []
         self._just_broke_page = False
         self._break_paragraphs: list = []
         self._next_num_id = 100
@@ -2240,6 +2255,11 @@ class Report:
         Также ставит флаг `updateFields=true` в settings.xml — Word/Pages
         при первом открытии файла предложит обновить поля (один клик
         «Yes» в диалоге), без ручного ПКМ по полю TOC.
+
+        profile.toc_prefill: r.save() заполняет результат поля строками
+        заголовков, номера страниц берёт из прохода вёрстки LibreOffice
+        (`_fill_toc`, layout.py). Оглавление видно и там, где поля не
+        обновляются: Word на телефоне, Pages, LibreOffice.
         """
         self._enable_update_fields_on_open()
         after = _space_pt(self._profile.heading_space_after_h1, self._line_pt)
@@ -2259,13 +2279,249 @@ class Report:
         self._font_run(run, size=self._body_size)
         _append_word_field(
             run,
-            ' TOC \\o "1-3" \\h \\z \\u ',
+            self._TOC_INSTR,
             placeholder=("Оглавление будет сформировано автоматически "
                          "при обновлении поля (ПКМ → «Обновить поле»)"),
             preserve_space=True,
         )
+        if self._profile.toc_prefill:
+            self._toc_field = p._p
 
         self.page_break()
+
+    # ---- готовое оглавление (toc_prefill) ----
+    _TOC_INSTR = ' TOC \\o "1-3" \\h \\z \\u '
+
+    def _toc_headings(self) -> List[Tuple[Any, int, str]]:
+        """Абзацы, которые возьмёт поле TOC \\o "1-3" \\u: уровень структуры
+        1–3 у самого абзаца или у его стиля по цепочке basedOn («Heading N
+        Unlisted» — уровень 9, мимо). → [(w:p, уровень 1–3, текст)]."""
+        styles_el = self._doc.styles.element
+        cache: Dict[str, Optional[int]] = {}
+
+        def style_level(style_id: Optional[str], depth: int = 0) -> Optional[int]:
+            if style_id is None or depth > 20:
+                return None
+            if style_id not in cache:
+                st = styles_el.get_by_id(style_id)
+                level = None
+                if st is not None:
+                    ppr = st.find(qn("w:pPr"))
+                    lvl = ppr.find(qn("w:outlineLvl")) if ppr is not None else None
+                    if lvl is not None:
+                        level = int(lvl.get(qn("w:val")))
+                    else:
+                        level = style_level(st.basedOn_val, depth + 1)
+                cache[style_id] = level
+            return cache[style_id]
+
+        skip = {self._toc_field, *self._toc_entries}
+        out = []
+        for p in self._doc.element.body.iter(qn("w:p")):
+            if p in skip or any(a.tag == qn("w:txbxContent") for a in p.iterancestors()):
+                continue
+            ppr = p.pPr
+            lvl = ppr.find(qn("w:outlineLvl")) if ppr is not None else None
+            if lvl is not None:
+                level = int(lvl.get(qn("w:val")))
+            else:
+                level = style_level(ppr.pStyle.val if ppr is not None
+                                    and ppr.pStyle is not None else None)
+            if level is None or not 0 <= level <= 2:
+                continue
+            text = self._toc_text(p)
+            if text:
+                out.append((p, level + 1, text))
+        return out
+
+    @staticmethod
+    def _toc_text(p) -> str:
+        """Текст заголовка для строки оглавления: разрывы строк и табуляции —
+        пробелом, скрытый текст мимо. NBSP и неразрывный дефис сохраняются."""
+        parts = []
+        for r in p.iter(qn("w:r")):
+            rpr = r.find(qn("w:rPr"))
+            if rpr is not None and rpr.find(qn("w:vanish")) is not None:
+                continue
+            for el in r:
+                if el.tag == qn("w:t"):
+                    parts.append(el.text or "")
+                elif el.tag == qn("w:noBreakHyphen"):
+                    parts.append(NBHY)
+                elif el.tag in (qn("w:tab"), qn("w:br"), qn("w:cr")):
+                    parts.append(" ")
+        return re.sub(r"[ \t\r\n]+", " ", "".join(parts)).strip()
+
+    def _toc_styles(self) -> Dict[int, str]:
+        """Встроенные стили Word «toc 1..3» (по ним Word оформит и обновлённое
+        оглавление): на основе Normal, после 5 пт, отступ уровня 240 twip —
+        значения самого Word. Существующий стиль с тем же именем не трогаем."""
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        styles_el = self._doc.styles.element
+        by_name = {}
+        for st in styles_el.findall(qn("w:style")):
+            name = st.find(qn("w:name"))
+            if st.get(qn("w:type")) == "paragraph" and name is not None:
+                by_name[(name.get(qn("w:val")) or "").lower()] = st.get(qn("w:styleId"))
+        base = self._doc.styles.default(WD_STYLE_TYPE.PARAGRAPH).style_id
+        ids = {}
+        for level in (1, 2, 3):
+            sid = by_name.get(f"toc {level}")
+            if sid is None:
+                sid = f"TOC{level}"
+                while styles_el.get_by_id(sid) is not None:
+                    sid += "x"
+                styles_el.append(parse_xml(
+                    f'<w:style {nsdecls("w")} w:type="paragraph" w:styleId="{sid}">'
+                    f'<w:name w:val="toc {level}"/><w:basedOn w:val="{base}"/>'
+                    f'<w:next w:val="{base}"/><w:uiPriority w:val="39"/>'
+                    '<w:unhideWhenUsed/><w:pPr><w:suppressAutoHyphens/>'
+                    '<w:spacing w:after="100"/>'
+                    f'<w:ind w:left="{240 * (level - 1)}" w:firstLine="0"/>'
+                    '</w:pPr></w:style>'))
+            ids[level] = sid
+        return ids
+
+    def _toc_tab_pos(self) -> int:
+        """Правая табуляция строк оглавления = ширина текста его секции, twip."""
+        sect = None
+        for sib in self._toc_field.itersiblings():
+            ppr = sib.find(qn("w:pPr")) if sib.tag == qn("w:p") else None
+            sect = ppr.find(qn("w:sectPr")) if ppr is not None else None
+            if sect is not None:
+                break
+        if sect is None:
+            sect = self._doc.element.body.find(qn("w:sectPr"))
+        from docx.section import Section
+        s = Section(sect, self._doc.part)
+        return int(round((s.page_width - s.left_margin - s.right_margin) / 635))
+
+    def _toc_bookmark(self, p, state: Dict[str, Any]) -> str:
+        """Скрытая закладка `_Toc…` вокруг заголовка (цель гиперссылки и
+        PAGEREF). Уже поставленная (повторный проход) переиспользуется."""
+        for bs in p.findall(qn("w:bookmarkStart")):
+            name = bs.get(qn("w:name")) or ""
+            if name.startswith("_Toc"):
+                return name
+        if "next_id" not in state:
+            body = self._doc.element.body
+            ids = [int(b.get(qn("w:id"))) for b in body.iter(qn("w:bookmarkStart"))
+                   if (b.get(qn("w:id")) or "").isdigit()]
+            state["next_id"] = max(ids, default=-1) + 1
+            state["names"] = {b.get(qn("w:name")) for b in body.iter(qn("w:bookmarkStart"))}
+            state["seq"] = 0
+        while True:
+            state["seq"] += 1
+            name = f"_Toc{state['seq']:09d}"
+            if name not in state["names"]:
+                state["names"].add(name)
+                break
+        bid = str(state["next_id"])
+        state["next_id"] += 1
+        start = OxmlElement("w:bookmarkStart")
+        start.set(qn("w:id"), bid)
+        start.set(qn("w:name"), name)
+        end = OxmlElement("w:bookmarkEnd")
+        end.set(qn("w:id"), bid)
+        ppr = p.find(qn("w:pPr"))
+        (ppr.addnext(start) if ppr is not None else p.insert(0, start))
+        p.append(end)
+        return name
+
+    def _fill_toc(self, pages: Optional[List[Optional[int]]] = None) -> bool:
+        """Результат поля TOC — строки заголовков: гиперссылка на закладку,
+        точки до номера и PAGEREF с номером страницы из `pages` (вёрстка
+        LibreOffice). pages=None — строки без номеров. Повторный вызов
+        перестраивает строки. True — оглавление заполнено (нужны номера)."""
+        if self._toc_field is None:
+            return False
+        heads = self._toc_headings()
+        if not heads:
+            return False
+        from docx.text.paragraph import Paragraph
+        for el in self._toc_entries:
+            if el.getparent() is not None:
+                el.getparent().remove(el)
+        self._toc_entries = []
+        field_p = self._toc_field
+        for child in list(field_p):
+            field_p.remove(child)
+        styles = self._toc_styles()
+        tab_pos = str(self._toc_tab_pos())
+        state: Dict[str, Any] = {}
+        size = self._body_size
+
+        def text_run(para, text):
+            return self._text_run(para, text, size=size)
+
+        def field_run(para, kind, instr=None):
+            run = para.add_run()
+            self._font_run(run, size=size)
+            if instr is None:
+                fc = OxmlElement("w:fldChar")
+                fc.set(qn("w:fldCharType"), kind)
+                run._r.append(fc)
+            else:
+                it = OxmlElement("w:instrText")
+                it.set(qn("xml:space"), "preserve")
+                it.text = instr
+                run._r.append(it)
+            return run
+
+        def web_hidden(run):
+            run.font.web_hidden = True
+
+        prev = None
+        for i, (hp, level, text) in enumerate(heads):
+            if i == 0:
+                p_el = field_p
+            else:
+                p_el = OxmlElement("w:p")
+                prev.addnext(p_el)
+                self._toc_entries.append(p_el)
+            prev = p_el
+            para = Paragraph(p_el, self._doc._body)
+            ppr = p_el.get_or_add_pPr()
+            pstyle = OxmlElement("w:pStyle")
+            pstyle.set(qn("w:val"), styles[level])
+            ppr.append(pstyle)
+            tabs = OxmlElement("w:tabs")
+            tab = OxmlElement("w:tab")
+            tab.set(qn("w:val"), "right")
+            tab.set(qn("w:leader"), "dot")
+            tab.set(qn("w:pos"), tab_pos)
+            tabs.append(tab)
+            ppr.append(tabs)
+            if i == 0:
+                field_run(para, "begin")
+                field_run(para, None, self._TOC_INSTR)
+                field_run(para, "separate")
+            name = self._toc_bookmark(hp, state)
+            link = OxmlElement("w:hyperlink")
+            link.set(qn("w:anchor"), name)
+            link.set(qn("w:history"), "1")
+            p_el.append(link)
+            mark = len(p_el)
+            text_run(para, text)
+            number = pages[i] if pages and i < len(pages) else None
+            if number is not None:
+                tab_run = para.add_run()
+                self._font_run(tab_run, size=size)
+                tab_run._r.append(OxmlElement("w:tab"))
+                web_hidden(tab_run)
+                for run in (field_run(para, "begin"),
+                            field_run(para, None, f" PAGEREF {name} \\h "),
+                            field_run(para, "separate")):
+                    web_hidden(run)
+                web_hidden(text_run(para, str(number)))
+                web_hidden(field_run(para, "end"))
+            for el in list(p_el)[mark:]:
+                link.append(el)
+        field_run(Paragraph(prev, self._doc._body), "end")
+        self._toc_heads = [hp for hp, _level, _text in heads]
+        return True
 
     # ---- заголовки ----
     _NUMBERED_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?|[А-ЯЁA-Z]\.\d+(?:\.\d+)*)\s")
@@ -2895,7 +3151,8 @@ class Report:
         """Нужен ли новый движок списков: профиль меняет маркер/формат/раскладку
         или в пунктах есть вложенность. Иначе — прежний путь байт-в-байт."""
         p = self._profile
-        if p.list_layout != "hanging" or p.bullet_char or p.numbered_format:
+        if (p.list_layout != "hanging" or p.bullet_char or p.numbered_format
+                or p.list_indent_cm):
             return True
         if isinstance(items, str):
             return False
@@ -2942,13 +3199,15 @@ class Report:
             ind.set(qn("w:left"), "0")
             ind.set(qn("w:firstLine"), str(int(round(prof.first_line_indent_cm / 2.54 * 1440))))
         else:
+            # Номер на list_indent_cm от поля, текст на 360 twip (0,635 см) дальше.
+            left = str(360 + int(round(prof.list_indent_cm / 2.54 * 1440)))
             tabs = OxmlElement("w:tabs")
             tab = OxmlElement("w:tab")
             tab.set(qn("w:val"), "num")
-            tab.set(qn("w:pos"), "360")
+            tab.set(qn("w:pos"), left)
             tabs.append(tab)
             ppr.append(tabs)
-            ind.set(qn("w:left"), "360")
+            ind.set(qn("w:left"), left)
             ind.set(qn("w:hanging"), "360")
         ppr.append(ind)
         lvl.append(ppr)
@@ -2983,7 +3242,8 @@ class Report:
             p = self._make_paragraph(
                 align=WD_ALIGN_PARAGRAPH.LEFT if marker else _INHERIT,
                 space_before=_INHERIT,
-                left_indent=Cm(0.635 * (level + 1)) if (level or marker) else None,
+                left_indent=(Cm(prof.list_indent_cm + 0.635 * (level + 1))
+                             if (level or marker) else None),
                 first_line_indent=Cm(-0.635) if (level or marker) else None)
         if num_id is not None:
             pPr = p._p.get_or_add_pPr()
@@ -3287,8 +3547,9 @@ class Report:
         Создаёт parent-директории при необходимости. Возвращает абсолютный Path.
 
         Проход вёрстки (LibreOffice, если установлен): «Продолжение таблицы N»
-        для таблиц с continuation и число страниц в r.volume_line. Нужен только
-        им; layout=False отключает, layout=True требует LibreOffice.
+        для таблиц с continuation, число страниц в r.volume_line и номера
+        страниц готового оглавления (toc_prefill). Нужен только им;
+        layout=False отключает, layout=True требует LibreOffice.
 
         После записи файл валидируется автоматически через `validate.py`.
         Если найдены нарушения уровня FAIL — поднимается `GostValidationError`.
@@ -3305,6 +3566,8 @@ class Report:
         self._resolve_page_breaks()
         self._resolve_refs()
         pages_needed = self._fill_volume_lines()
+        # Строки оглавления — до прохода вёрстки: их длина двигает таблицы.
+        toc_needed = self._fill_toc()
         _strip_python_docx_fingerprints(self._doc)
         prov = self.__dict__.get("_prov")
         if prov is not None:
@@ -3312,10 +3575,10 @@ class Report:
             from gost_report_sync.record import guard_overwrite
             guard_overwrite(self, target.resolve())
         self._write(target)
-        if (self._continuation or pages_needed) and layout is not False:
+        if (self._continuation or pages_needed or toc_needed) and layout is not False:
             import layout as _layout
             _layout.run_layout_pass(self, target, pages=pages_needed,
-                                    required=bool(layout))
+                                    toc=toc_needed, required=bool(layout))
         target = target.resolve()
         self._saved_docx = target
         if prov is not None:
