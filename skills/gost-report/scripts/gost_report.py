@@ -902,6 +902,24 @@ def _add_page_number(section, *, hide_on_first=True,
         first.is_linked_to_previous = False
         for p in list(first.paragraphs):
             p.clear()
+            # Пустой колонтитул титула наследует кегль Normal (14 пт ≈ 5,7 мм)
+            # и расширяет зону колонтитула вверх. Сжимаем до 1 пт, чтобы он не
+            # уменьшал полезную высоту страницы в Word 15 (compatibilityMode=15).
+            pf = p.paragraph_format
+            pf.line_spacing = LINE_SPACING_CODE
+            pf.space_before = Pt(0)
+            pf.space_after = Pt(0)
+            pPr = p._p.get_or_add_pPr()
+            rPr = pPr.find(qn("w:rPr"))
+            if rPr is None:
+                rPr = OxmlElement("w:rPr")
+                pPr.append(rPr)
+            for tag in ("w:sz", "w:szCs"):
+                el = rPr.find(qn(tag))
+                if el is None:
+                    el = OxmlElement(tag)
+                    rPr.append(el)
+                el.set(qn("w:val"), "2")
 
 
 def _set_section_a4(section):
@@ -909,11 +927,22 @@ def _set_section_a4(section):
     section.page_height = PAGE_HEIGHT
 
 
+# Расстояние от края листа до колонтитула: стандартные 0,5 дюйма (12,7 мм),
+# но при малых полях (10 мм на титуле ИТМО) ужимаем, чтобы зона колонтитула
+# не заходила в текстовое поле и в Word 15 не раскалывала плавающий нижний блок.
+_DEFAULT_HF_DISTANCE_MM = 12.7
+_HF_CLEARANCE_MM = 6.0
+
+
 def _apply_margins(section, left, right, top, bottom):
     section.left_margin = Mm(left)
     section.right_margin = Mm(right)
     section.top_margin = Mm(top)
     section.bottom_margin = Mm(bottom)
+    section.header_distance = Mm(max(0.0, min(_DEFAULT_HF_DISTANCE_MM,
+                                              top - _HF_CLEARANCE_MM)))
+    section.footer_distance = Mm(max(0.0, min(_DEFAULT_HF_DISTANCE_MM,
+                                              bottom - _HF_CLEARANCE_MM)))
 
 
 _ALIGN = {
@@ -1891,18 +1920,22 @@ class Report:
         return p
 
     def _add_bottom_anchored_block(self, lines):
-        """Borderless single-column таблица, плавающе прижатая к нижнему
-        полю текущей страницы. Каждый элемент ``lines`` — отдельная строка
-        (центр, TNR 14). Используется для города/года на титульнике, чтобы
-        они оставались на 1-й странице независимо от длины шапки/темы/ФИО.
+        """Borderless single-cell таблица, плавающе прижатая к нижнему
+        полю текущей страницы. Все элементы ``lines`` идут абзацами внутри
+        одной неделимой ячейки (``cantSplit`` + ``keepNext``): в Word 15
+        (``compatibilityMode=15``) многострочная плавающая таблица может
+        разорваться между страницами, а однострочная неделимая — нет.
 
         Реализация — через OOXML ``w:tblpPr`` (плавающее позиционирование):
         ``vertAnchor=margin`` + ``tblpYSpec=bottom`` прижимает низ таблицы к
         нижнему полю; ``horzAnchor=margin`` + ``tblpXSpec=center`` центрирует
-        по горизонтали внутри полей. python-docx высокоуровневого API для
-        этого не даёт, поэтому правим XML напрямую.
+        по горизонтали внутри полей. Порядок дочерних узлов ``w:tblPr``
+        выдержан по схеме ECMA-376 §17.4.60.
         """
-        table = self._doc.add_table(rows=len(lines), cols=1)
+        if not lines:
+            return None
+
+        table = self._doc.add_table(rows=1, cols=1)
         table.autofit = True
 
         tbl = table._element
@@ -1920,27 +1953,40 @@ class Report:
         tblpPr.set(qn("w:rightFromText"), "0")
         tblpPr.set(qn("w:topFromText"), "0")
         tblpPr.set(qn("w:bottomFromText"), "0")
-        tblPr.append(tblpPr)
 
         tblOverlap = OxmlElement("w:tblOverlap")
         tblOverlap.set(qn("w:val"), "never")
-        tblPr.append(tblOverlap)
+
+        anchor = 1 if (len(tblPr) and tblPr[0].tag == qn("w:tblStyle")) else 0
+        tblPr.insert(anchor, tblpPr)
+        tblPr.insert(anchor + 1, tblOverlap)
 
         tblBorders = OxmlElement("w:tblBorders")
         for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
             b = OxmlElement(f"w:{edge}")
             b.set(qn("w:val"), "nil")
             tblBorders.append(b)
-        tblPr.append(tblBorders)
+        after_borders = {qn(t) for t in (
+            "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
+            "w:tblCaption", "w:tblDescription", "w:tblPrChange",
+        )}
+        pos = next((i for i, ch in enumerate(tblPr) if ch.tag in after_borders),
+                   len(tblPr))
+        tblPr.insert(pos, tblBorders)
 
-        for row, text in zip(table.rows, lines):
-            cell = row.cells[0]
-            p = cell.paragraphs[0]
+        row = table.rows[0]
+        self._row_flag(row, "w:cantSplit")
+        cell = row.cells[0]
+        for idx, text in enumerate(lines):
+            p = cell.paragraphs[0] if idx == 0 else cell.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             pf = p.paragraph_format
             pf.line_spacing = self._line_spacing
             pf.space_before = Pt(0)
             pf.space_after = Pt(0)
+            pf.keep_together = True
+            if idx < len(lines) - 1:
+                pf.keep_with_next = True
             run = p.add_run(text)
             self._font_run(run, size=self._body_size)
 
@@ -2097,8 +2143,9 @@ class Report:
         footer_lines.append(cfg.year)
         templates.append("{year}")
         table = self._add_bottom_anchored_block(footer_lines)
-        for row, tpl in zip(table.rows, templates):
-            self._title_tag(row.cells[0].paragraphs[0], tpl)
+        if table is not None:
+            for p, tpl in zip(table.rows[0].cells[0].paragraphs, templates):
+                self._title_tag(p, tpl)
 
     # --------------------------------------------------------
     # Публичный API: контент основного текста
